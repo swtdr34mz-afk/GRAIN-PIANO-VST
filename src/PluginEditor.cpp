@@ -358,6 +358,13 @@ void CapButton::paint(juce::Graphics &g)
     cap(g, r, l > 0.01f ? 0.85f * l : 0.0f, variant * 977u + 13u);
     if (down) { g.setColour(juce::Colours::white.withAlpha(0.08f)); g.fillRect(r); }
     g.setColour(l > 0.5f ? Colour(0xff050607) : GLOW.interpolatedWith(TEXT, 0.35f));
+    if (text == "<" || text == ">") {   /* the arrows drawn, not as text: the font has no such glyph on every system */
+        const float cx = r.getCentreX(), cy = r.getCentreY(), w = 5.0f, h = 6.0f, d = text == "<" ? -1.0f : 1.0f;
+        juce::Path tri;
+        tri.addTriangle(cx + d * w, cy, cx - d * w, cy - h, cx - d * w, cy + h);
+        g.fillPath(tri);
+        return;
+    }
     fitText(g, text, r.reduced(4.0f, 0.0f), font(13.5f));
 }
 void CapButton::mouseDown(const juce::MouseEvent &e)
@@ -564,10 +571,10 @@ void Panel::build()
     /* the head: the preset, MEMORY, the LOOP */
     const float by = 18.0f, bh = 36.0f;
     float x = 380.0f;
-    auto *prev = button(juce::String::fromUTF8("\u25c0"), { x, by, 44.0f, bh }, 1);
+    auto *prev = button("<", { x, by, 44.0f, bh }, 1);
     prev->setName("PRESETS");
     prev->onPress = [this](const juce::MouseEvent &) { proc.setCurrentProgram((proc.program.load() + NPRESET - 1) % NPRESET); };
-    auto *next = button(juce::String::fromUTF8("\u25b6"), { x + 48.0f, by, 44.0f, bh }, 2);
+    auto *next = button(">", { x + 48.0f, by, 44.0f, bh }, 2);
     next->setName("PRESETS");
     next->onPress = [this](const juce::MouseEvent &) { proc.setCurrentProgram((proc.program.load() + 1) % NPRESET); };
     button("PRESETS", { x + 98.0f, by, 100.0f, bh }, 3)->onPress = [this](const juce::MouseEvent &) { showPresetMenu(); };
