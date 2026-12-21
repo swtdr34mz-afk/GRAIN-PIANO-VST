@@ -218,7 +218,7 @@ static void push(uint8_t t, int note, float pitch, float vel)
     uint32_t h = cq_head, nh = (h + 1u) % QN;
     if (nh == cq_tail) return;          /* full (the render is not running): dropped */
     cq[h].t = t; cq[h].note = (uint16_t)note; cq[h].pitch = pitch; cq[h].vel = vel;
-    __asm__ volatile("" ::: "memory");
+    GP_BARRIER();
     cq_head = nh;
 }
 void g_note_on(int id, float pitch, float vel) { push(CMD_ON, id, fm_clampf(pitch, 12.0f, 120.0f), vel); }
@@ -235,7 +235,7 @@ void g_params(const gparams_t *p)       /* into the buffer the render does not r
 {
     uint32_t nx = pcur ^ 1u;
     pbuf[nx] = *p;
-    __asm__ volatile("" ::: "memory");
+    GP_BARRIER();
     pcur = nx;
 }
 
@@ -426,7 +426,7 @@ static struct {
     float ck_env, ck_ph, ck_inc;        /* the click */
     uint8_t kq_k[SEQ_KQ], kq_v[SEQ_KQ];
     volatile uint32_t kq_h, kq_t;
-} S = {.len = 4u * 4u * SEQ_PPQ, .click = CLICK_REC};
+} S = {};                                /* (the plugin: the length and the click come with the first g_seq_cfg) */
 
 /* an event at t (ticks from the loop's start, may be past its end). Heard live as it was played: it is not played
  * again until the loop comes round, so when t is still ahead in this pass (a note moved forward to the grid), or at
