@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.3
 - The preset arrows show as arrows on every system (they were ? symbols)
 
 ## 1.2
