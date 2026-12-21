@@ -1,6 +1,7 @@
 # Changes
 
 ## Unreleased
+- The preset arrows show as arrows on every system (they were ? symbols)
 
 ## 1.2
 - No more clicks when playing fast with both hands: 32 voices instead of 8, up to 64 grains, a note struck again fades out smoothly
