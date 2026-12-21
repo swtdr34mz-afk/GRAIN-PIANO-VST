@@ -4,6 +4,11 @@
  * two instances share nothing, the scales and the split, the project's state, the LOOP, the idle rest, the window. */
 #include <vector>
 #include <cstring>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#define private public   /* (the test reaches MIDI Learn's timer) */
+#include "../src/SwtdMidiLearn.h"
+#undef private
 #include "../src/PluginEditor.h"
 #include "../src/WindowSize.h"
 #include <iostream>
@@ -241,6 +246,27 @@ int main()
         };
         const double w8 = clicks(false), w16 = clicks(true);
         CHECK(w8 < 12.0 && w16 < 12.0, "two hands, chords in 8ths and 16ths at 90: no clicks (worst " + juce::String(w8, 1) + ", " + juce::String(w16, 1) + ")");
+    }
+    /* MIDI Learn: every parameter (PERFORM, INSTRUMENT ... too) takes a controller and follows it */
+    {
+        GpProcessor p;
+        p.prepareToPlay(44100.0, 512);
+        juce::AudioBuffer<float> b(2, 512);
+        int bad = 0;
+        juce::String badNames;
+        for (int k = 0; k < gpx::NPARAM; ++k) {
+            if (!gpx::exists(k) || gpx::isList(k)) continue;   /* (list parameters snap to their steps) */
+            auto *prm = p.param(k);
+            p.midiLearn.learn(prm->getParameterIndex());
+            juce::MidiBuffer m;
+            const float want = prm->getValue() > 0.5f ? 0.1f : 0.9f;
+            m.addEvent(juce::MidiMessage::controllerEvent(1, 21, (int)(want * 127.0f)), 0);
+            p.processBlock(b, m);
+            p.midiLearn.timerCallback();
+            if (std::abs(prm->getValue() - (float)(int)(want * 127.0f) / 127.0f) > 0.02f) { ++bad; badNames << prm->getName(40) << " "; }
+            p.midiLearn.forget(prm->getParameterIndex());
+        }
+        CHECK(bad == 0, "MIDI Learn on every parameter" + (bad ? ": not " + badNames : juce::String()));
     }
     /* RELEASE at its top: a second after letting go the note still rings */
     {
