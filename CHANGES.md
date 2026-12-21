@@ -1,6 +1,7 @@
 # Changes
 
 ## Unreleased
+- New preset macros that keep the piano and add one clear thing: ECHO, OCTAVE, BOWED, REVERSE, PULSE, WIDE, INTIMATE, CASSETTE, STUTTER (no more washes)
 
 ## 1.3
 - The preset arrows show as arrows on every system (they were ? symbols)
