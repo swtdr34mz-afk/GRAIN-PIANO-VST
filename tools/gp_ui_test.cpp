@@ -88,6 +88,20 @@ int main()
                   std::abs(a5 - 12) < 0.01f,
               "HALO in C minor: +" + juce::String(a1) + " +" + juce::String(a2) + " +" + juce::String(a3) + " +" + juce::String(a4) + " +" + juce::String(a5));
     }
+    /* no key given: the HALO lands on the chord being held (A minor: over A a minor third, not C#) */
+    {
+        auto e = std::make_unique<gp::Engine>();
+        e->g_init();
+        e->E.p.sn = 12; e->E.p.sper = 1200.0f; e->E.p.sbase = 60.0f;
+        const float ch[3] = { 57.0f, 60.0f, 64.0f };
+        for (int i = 0; i < 3; ++i) { e->E.v[i].on = 1; e->E.v[i].held = 1; e->E.v[i].m = ch[i]; }
+        const float a1 = e->snap_iv(57.0f, 4.0f), a2 = e->snap_iv(60.0f, 4.0f), a3 = e->snap_iv(57.0f, 12.0f);
+        for (int i = 0; i < 3; ++i) e->E.v[i].on = 0;
+        e->E.v[0].on = 1; e->E.v[0].held = 1; e->E.v[0].m = 50.0f;
+        const float a4 = e->snap_iv(50.0f, 4.0f);   /* one note alone: its fifth or octave, never a third */
+        CHECK(std::abs(a1 - 3) < 0.01f && std::abs(a2 - 4) < 0.01f && std::abs(a3 - 12) < 0.01f && (std::abs(a4 - 7) < 0.01f || std::abs(a4 - 12) < 0.01f || std::abs(a4 - 5) < 0.01f),
+              "HALO on the held chord (A minor): +" + juce::String(a1) + " +" + juce::String(a2) + " +" + juce::String(a3) + ", one note: +" + juce::String(a4));
+    }
     /* PERFORM: all four up, every preset: finite and guarded; each alone changes the sound a lot */
     for (int pr = 0; pr < NPRESET; ++pr) {
         GpProcessor p;

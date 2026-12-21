@@ -19,15 +19,15 @@ inline const uint8_t PRESET_K[NPRESET][NK] = {
     {45, 55, 22, 60, 24, 25, 8, 2, 50, 60, 30, 20, 0, LFO_POS, 9, 35, 26, 10, 75, 0, HALO_OFF, 0, 50, TEX_OFF, 14, 40, 0, PRESS_OFF, 60, 70, 30, PULSE_OFF, 50, 0, 40, 0, 0},
     {60, 40, 46, 80, 52, 35, 24, 45, 80, 80, 85, 15, 40, LFO_POS, 6, 85, 47, 25, 10, 0, HALO_OFF, 0, 60, TEX_OFF, 14, 50, 0, PRESS_DENSITY, 60, 70, 30, PULSE_OFF, 50, 0, 40, 0, 0},
     /* AURORA: the cloud, an octave and a fifth above it, wide, a huge room */
-    {78, 40, 44, 75, 48, 40, 20, 50, 85, 80, 90, 12, 35, LFO_POS, 3, 95, 51, 20, 0, 5, HALO_OCT5, 55, 85, TEX_OFF, 9, 40, 0, PRESS_DENSITY, 60, 75, 25, PULSE_OFF, 50, 0, 40, 0, 0},
+    {78, 40, 44, 75, 48, 40, 20, 50, 70, 80, 75, 12, 35, LFO_POS, 3, 80, 45, 20, 0, 5, HALO_OCT5, 40, 85, TEX_OFF, 9, 40, 0, PRESS_DENSITY, 60, 75, 25, PULSE_OFF, 50, 0, 40, 0, 0},
     /* MIDNIGHT RAIN: a felt piano in the rain, the filter breathing */
     {42, 50, 36, 70, 36, 30, 16, 20, 70, 75, 70, 10, 30, LFO_FILTER, 6, 70, 38, 15, 60, 8, HALO_OFF, 0, 60, TEX_RAIN, 9, 55, 30, PRESS_SWELL, 50, 65, 30, PULSE_OFF, 45, 0, 40, 0, 0},
-    /* DREAMCORE: grains backwards, a major halo, a tape that leans */
-    {58, 40, 42, 65, 44, 45, 28, 35, 75, 70, 60, 20, 25, LFO_PITCH, 21, 75, 42, 30, 20, 30, HALO_MAJ, 35, 70, TEX_TAPE, 6, 40, 20, PRESS_SWELL, 60, 70, 40, PULSE_OFF, 50, 20, 40, 0, 0},
+    /* DREAMCORE: a few grains backwards, a halo in the chord you play, a tape that barely leans */
+    {58, 40, 42, 65, 44, 45, 28, 35, 75, 70, 60, 20, 8, LFO_PITCH, 8, 75, 42, 30, 20, 18, HALO_MAJ, 35, 70, TEX_TAPE, 6, 40, 20, PRESS_SWELL, 60, 70, 40, PULSE_OFF, 50, 20, 40, 0, 0},
     /* UNDERWATER: dark, slow waves, the filter rolling with the sea */
     {35, 40, 41, 85, 44, 40, 20, 40, 80, 80, 80, 8, 70, LFO_FILTER, 9, 80, 47, 10, 40, 10, HALO_OCT, 20, 60, TEX_SEA, 5, 60, 10, PRESS_DENSITY, 60, 70, 20, PULSE_OFF, 40, 0, 40, 0, 0},
-    /* STARDUST: lo-fi maj9 dust on vinyl */
-    {62, 50, 39, 45, 48, 50, 32, 15, 70, 70, 65, 25, 30, LFO_PAN, 6, 70, 42, 25, 30, 12, HALO_MAJ9, 45, 75, TEX_VINYL, 9, 45, 25, PRESS_SWELL, 50, 70, 35, PULSE_OFF, 55, 25, 40, 0, 0},
+    /* STARDUST: long glittering grains, the chord's tones sparkling above it, a little vinyl dust */
+    {66, 50, 40, 72, 50, 55, 16, 40, 75, 70, 55, 15, 30, LFO_PAN, 3, 78, 45, 28, 15, 0, HALO_MAJ9, 50, 90, TEX_VINYL, 6, 30, 25, PRESS_SWELL, 50, 70, 35, PULSE_OFF, 55, 25, 40, 0, 0},
 };
 
 inline const macro_t MACRO[NPRESET][2] = {

@@ -345,6 +345,7 @@ static struct {
     uint32_t rs_w;
     struct { uint8_t on; dec_t d; float g, pan; } nz[NZ_N];   /* the dampers' and the pedal's sounds */
     float bz[2][4], bb[6], bp[6], bk;   /* BODY: two biquads per side (low shelf, the box), their coefficients */
+    float lev_env, lev_g;               /* the grains' level rider */
 } I;
 
 /* a damper's or the pedal's sound, from sample e (-1: none), at gain g, near pitch m (its place in the stereo) */
@@ -473,6 +474,7 @@ void g_init(void)
     zero(rs_buf, sizeof rs_buf);
     zero(&I, sizeof I);
     I.bk = -1.0f;
+    I.lev_g = 1.0f;
     zero(&d, sizeof d);
     d.tone = 0.7f; d.dyn = 0.6f; d.mix = 0.3f; d.size = 0.5f; d.dens = 0.3f; d.pos = 0.2f; d.rel = 0.4f; d.pedal = 0.4f;
     d.lrate = 0.3f; d.rsize = 0.5f; d.rmix = 0.3f; d.body = 0.5f;
@@ -868,7 +870,33 @@ static float snap_iv(float m, float iv)
     const gparams_t *p = &E.p;
     float c, best = 0.0f, bd = 1e9f;
     int32_t per, i, s;
-    if (!p->sn || p->sper < 1.0f || iv == 0.0f) return iv;
+    if (iv == 0.0f) return iv;
+    if (!p->sn || p->sper < 1.0f || (p->sn == 12 && fm_fabsf(p->sper - 1200.0f) < 1.0f)) {
+        /* no key given (CHROMATIC): the notes held now are the harmony; one note alone: its octaves and fifths */
+        float pcs[G_NV + 2], t = m + iv, bt = t, bdd = 1e9f;
+        int n = 0, k, q;
+        for (k = 0; k < G_NV; k++) {
+            const voice_t *v = &E.v[k];
+            if (v->on && v->held && !v->kill) {
+                float pc = v->m - 12.0f * fm_floorf(v->m * (1.0f / 12.0f));
+                for (q = 0; q < n && fm_fabsf(pcs[q] - pc) > 0.2f; q++) {}
+                if (q == n && n < G_NV) pcs[n++] = pc;
+            }
+        }
+        if (n < 2) {
+            float pc = m - 12.0f * fm_floorf(m * (1.0f / 12.0f));
+            n = 0; pcs[n++] = pc; pcs[n++] = pc + 7.0f >= 12.0f ? pc - 5.0f : pc + 7.0f;
+        }
+        for (k = 0; k < n; k++) {
+            float base = pcs[k] + 12.0f * fm_floorf((t - pcs[k]) * (1.0f / 12.0f));
+            for (q = 0; q < 2; q++) {
+                float x = base + 12.0f * (float)q, d = fm_fabsf(x - t);
+                if (iv > 0.0f && x <= m + 0.5f) continue;   /* (up stays up) */
+                if (d < bdd) { bdd = d; bt = x; }
+            }
+        }
+        return bdd < 1e8f ? bt - m : iv;
+    }
     c = (m + iv - p->sbase) * 100.0f;
     per = (int32_t)(c / p->sper + 1000.0f) - 1000;   /* (floor) */
     for (i = per - 1; i <= per + 1; i++)
@@ -1328,6 +1356,8 @@ void g_render(float *lr, uint32_t n, float gain)
             }
             instrument(p, &dL, &dR);    /* BODY, the strings ringing along, the dampers' sounds */
             L += dL; R += dR;
+            {
+            float gL = 0.0f, gR = 0.0f, ga;
             for (j = 0; j < ng_live; j++) {   /* the grains */
                 grain_t *g = &E.g[live[j]];
                 float o;
@@ -1348,8 +1378,15 @@ void g_render(float *lr, uint32_t n, float gain)
                     o = g->s0 + (g->s1 - g->s0) * g->frac;
                 }
                 o *= window(g->ph);
-                L += o * g->gl;
-                R += o * g->gr;
+                gL += o * g->gl;
+                gR += o * g->gr;
+            }
+            /* (plugin) the grains' level rider: many voices' clouds never pile up past a calm level */
+            ga = fm_fabsf(gL) + fm_fabsf(gR);
+            I.lev_env += (ga - I.lev_env) * (ga > I.lev_env ? 0.0015f : 0.00008f);
+            I.lev_g += (fm_minf(1.0f, 0.42f / fm_maxf(I.lev_env, 1e-4f)) - I.lev_g) * 0.0005f;
+            L += gL * I.lev_g;
+            R += gR * I.lev_g;
             }
             if (mem_rec) {              /* MEMORY listens: the piano and its grains, at half the rate */
                 mem_h[mem_hw++ & 15u] = L + R;
