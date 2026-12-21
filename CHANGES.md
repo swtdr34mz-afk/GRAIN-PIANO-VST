@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.4
 - New preset macros: grains that listen to what you play, beside the piano, always on the chord you hold. PRISM (a note opens into its overtones), LIQUID (the last chord slides into the new one, softly, under the piano), GHOSTS (your tune returns at half speed, as from the next room, retuned to the chord you hold now), MIRROR (every note answered by its reflection), AFTERGLOW (the chord rises out of the silence when you stop). They replace BLOOM, SHIMMER and the others
 
 ## 1.3
