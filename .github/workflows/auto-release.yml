@@ -1,0 +1,87 @@
+# Automatic release. Pull requests write their notes under '## Unreleased' in CHANGES.md and leave the version alone.
+# After the merge into main this workflow: raises the version (two numbers: 1.1, 1.2 ...; 2.0 for
+# [major] - the marker is removed), turns '## Unreleased' into '## <new>' under a fresh empty '## Unreleased', writes
+# the number into VERSION (or project(... VERSION) in CMakeLists.txt), commits that to main, makes the release v<new> with that section as its notes and starts
+# the build on the tag, which puts the downloads in; the website and the Discord post follow (notes with
+# <!-- no-announce --> get no post). A VERSION raised by hand (the old way) still gets its release.
+# Started by: a push to main (a merge by hand), 'automerge' after its merge, or by hand.
+name: auto release
+on:
+  push:
+    branches: [main]
+    paths: ['VERSION', 'CHANGES.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+env:
+  NAME: ''   # the plugin's name in the release title, when it differs from the repository's
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          ref: main
+          fetch-depth: 0
+      - name: "Unreleased -> a new version - tag, release, build"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ver() { if [ -f VERSION ]; then tr -d ' \r\n' < VERSION; else sed -n 's/^project([A-Za-z0-9_-]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt; fi; }
+          for try in 1 2 3 4 5; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            cur=$(ver)
+            gh release view "v$cur" >/dev/null 2>&1 && out=yes || out=no
+            OUT=$out python3 - <<'PY'
+          import os, re, pathlib
+          ch = pathlib.Path("CHANGES.md"); t = ch.read_text()
+          m = re.search(r"^## Unreleased[^\n]*\n(.*?)(?=^## |\Z)", t, re.M | re.S)
+          if not m: raise SystemExit
+          body = m.group(1)
+          if not [l for l in body.splitlines() if l.strip() and l.strip() != "<!-- no-announce -->"]: raise SystemExit
+          vf, cm = pathlib.Path("VERSION"), pathlib.Path("CMakeLists.txt")
+          pv = r"^(project\(\S+ VERSION )([0-9.]+)"
+          cur = vf.read_text().strip() if vf.exists() else re.search(pv, cm.read_text(), re.M).group(2)
+          if cur in ("0.0.0", "0.0", "0"):
+              # the placeholder of a new repo is never a release: the first one is 1.0.0 ([major]) or 0.1.0
+              new = "1.0" if "[major]" in body else "0.1"
+          elif os.environ["OUT"] == "no":
+              # VERSION raised by hand and not out yet: that number; its own section, if there is one, wins
+              if re.search(r"^## " + re.escape(cur) + r"\s*$", t, re.M): raise SystemExit
+              new = cur
+          else:
+              # two numbers since 17.12.2026: 1.0.26 -> 1.1 -> 1.2 ...; [major] -> 2.0 ([minor] counts like any note)
+              a, b = ([int(x) for x in cur.split(".")] + [0, 0])[:2]
+              new = f"{a+1}.0" if "[major]" in body or b + 1 >= 10 else f"{a}.{b+1}"   # (after x.9 comes (x+1).0, never x.10)
+          body = re.sub(r"[ \t]*\[(major|minor)\]", "", body).strip("\n")
+          ch.write_text(t[:m.start()] + f"## Unreleased\n\n## {new}\n{body}\n\n" + t[m.end():])
+          if vf.exists(): vf.write_text(new + "\n")
+          else: cm.write_text(re.sub(pv, lambda x: x.group(1) + new, cm.read_text(), count=1, flags=re.M))
+          print("new version", new)
+          PY
+            git diff --quiet && break
+            v=$(ver)
+            git commit -qam "Release $v [skip ci]" && git push -q origin HEAD:main && break
+            echo "main moved on - again"; sleep 5
+          done
+          v=$(ver)
+          [ -n "$v" ] || { echo "VERSION is empty"; exit 1; }
+          case "$v" in 0.0.0|0.0|0) echo "VERSION is still the placeholder 0.0.0: no release"; exit 1;; esac
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is out already"; exit 0; fi
+          awk -v v="$v" '$0 ~ "^## " { on = ($2 == v); next } on' CHANGES.md > notes.md || true
+          [ -s notes.md ] || echo "Version $v" > notes.md
+          name=${NAME:-$(gh repo view --json name -q .name)}
+          gh release create "v$v" --target "$(git rev-parse HEAD)" --title "$name $v" --notes-file notes.md
+          # the downloads: the build workflow on the new tag (a release made here does not start it by itself)
+          gh workflow run build.yml --ref "v$v"
