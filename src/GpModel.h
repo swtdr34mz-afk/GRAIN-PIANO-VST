@@ -61,8 +61,8 @@ inline const wmacro_t WORLD[NWORLD] = {
     {"INFINITE", "the room grows endless, a halo of octaves and fifths rises", 9,
      {{K_RSIZE, 75, 0}, {K_RMIX, 60, 0}, {K_DELAY, 55, 0}, {K_HALO, HALO_OCT5, 35}, {K_HAMT, 70, 0},
       {K_WIDTH, 45, 0}, {K_PEDAL, 50, 0}, {K_REL, 35, 0}, {K_TONE, 15, 0}}},
-    {"GLOW", "warm and golden: felt, a maj9 halo, the pedal down", 9,
-     {{K_FELT, 55, 0}, {K_TONE, -15, 0}, {K_HALO, HALO_MAJ9, 30}, {K_HAMT, 65, 0}, {K_PEDAL, 45, 0}, {K_RMIX, 30, 0},
+    {"GLOW", "warm and golden: felt, an octave halo, the pedal down", 9,
+     {{K_FELT, 55, 0}, {K_TONE, -15, 0}, {K_HALO, HALO_OCT, 30}, {K_HAMT, 65, 0}, {K_PEDAL, 45, 0}, {K_RMIX, 30, 0},
       {K_REL, 30, 0}, {K_DELAY, 20, 0}, {K_MIX, 40, 0}}},
 };
 

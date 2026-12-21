@@ -6,7 +6,7 @@ static const swtd::TipText kTips[] = {
     { "MELT", u8"PERFORM: the piano melts into a slow cloud of grains. Works on every preset." },
     { "FLOW", u8"PERFORM: long grains drift slowly through the note, wide and soft." },
     { "INFINITE", u8"PERFORM: the room grows endless, a halo of octaves and fifths rises." },
-    { "GLOW", u8"PERFORM: warm and golden: felt, a maj9 halo, the pedal down." },
+    { "GLOW", u8"PERFORM: warm and golden: felt, an octave halo, the pedal down." },
     { "TONE", u8"Bright or dark: the piano and its grains." },
     { "DYNAMICS", u8"How much your touch matters. Low: every key the same, high: soft really is soft." },
     { "MIX", u8"Left the dry piano, right only the grains. In between both." },

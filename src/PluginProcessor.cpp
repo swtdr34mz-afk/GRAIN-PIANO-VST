@@ -146,7 +146,7 @@ void GpProcessor::applyParams(bool force)
         if (v == sent[(size_t)p]) continue;
         if (p == X_MEMORY && sent[(size_t)p] != -1000) eng->g_memory(v);
         sent[(size_t)p] = v;
-        if (p < gp::NK || p == X_TEMPO || (p >= X_W1 && p <= X_W4)) knobs = true;
+        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_W4)) knobs = true;
         if (p == X_LEN || p == X_QUANT || p == X_CLICK) loop = true;
     }
     if (program.load() != sentProgram) { sentProgram = program.load(); knobs = true; }   /* (another preset's macros) */
@@ -155,6 +155,13 @@ void GpProcessor::applyParams(bool force)
         for (int i = 0; i < gp::NK; ++i) k[i] = exists(i) ? sent[(size_t)i] : 50;
         const int w[gp::NWORLD] = {sent[X_W1], sent[X_W2], sent[X_W3], sent[X_W4]};
         auto gpar = gp::makeParams(k, program.load(), (float)sent[X_TEMPO], w);
+        {   /* the SCALE the keys play in: the HALO's and SPRAY's intervals land on its steps */
+            const auto &sc = gp::SCALES[((sent[X_SCALE] % gp::NSCALE) + gp::NSCALE) % gp::NSCALE];
+            float base = 60.0f + (float)(((sent[X_ROOT] % 12) + 12) % 12);
+            if (base > 66.0f) base -= 12.0f;
+            gpar.sn = (uint8_t)std::min(13, (int)sc.n); gpar.sper = sc.period; gpar.sbase = base;
+            for (int i = 0; i < gpar.sn; ++i) gpar.sc[i] = sc.c[i];
+        }
         eng->g_params(&gpar);
     }
     if (loop)

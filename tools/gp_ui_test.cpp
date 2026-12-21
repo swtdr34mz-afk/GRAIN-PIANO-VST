@@ -75,6 +75,19 @@ int main()
         CHECK(n == 120 && d.size > 100000000u && e->g_samples(d.blob.get(), d.size) == 1,
               "the piano: " + juce::String((int)n) + " samples, " + juce::String((int)(d.size >> 20)) + " MB, taken");
     }
+    /* the HALO in the SCALE: C minor, a major third over C, D and Eb lands on the scale's third */
+    {
+        auto e = std::make_unique<gp::Engine>();
+        e->g_init();
+        const auto &sc = gp::SCALES[2];     /* MINOR */
+        e->E.p.sn = (uint8_t)sc.n; e->E.p.sper = sc.period; e->E.p.sbase = 60.0f;
+        for (int i = 0; i < sc.n; ++i) e->E.p.sc[i] = sc.c[i];
+        const float a1 = e->snap_iv(60.0f, 4.0f), a2 = e->snap_iv(62.0f, 4.0f), a3 = e->snap_iv(63.0f, 4.0f),
+                    a4 = e->snap_iv(67.0f, 11.0f), a5 = e->snap_iv(60.0f, 12.0f);
+        CHECK(std::abs(a1 - 3) < 0.01f && std::abs(a2 - 3) < 0.01f && std::abs(a3 - 4) < 0.01f && std::abs(a4 - 10) < 0.01f &&
+                  std::abs(a5 - 12) < 0.01f,
+              "HALO in C minor: +" + juce::String(a1) + " +" + juce::String(a2) + " +" + juce::String(a3) + " +" + juce::String(a4) + " +" + juce::String(a5));
+    }
     /* PERFORM: all four up, every preset: finite and guarded; each alone changes the sound a lot */
     for (int pr = 0; pr < NPRESET; ++pr) {
         GpProcessor p;

@@ -664,6 +664,23 @@ static void run_commands(void)
     }
 }
 
+/* an interval up from pitch m, onto the nearest step of the SCALE (so the HALO's thirds and sevenths are the scale's) */
+static float snap_iv(float m, float iv)
+{
+    const gparams_t *p = &E.p;
+    float c, best = 0.0f, bd = 1e9f;
+    int32_t per, i, s;
+    if (!p->sn || p->sper < 1.0f || iv == 0.0f) return iv;
+    c = (m + iv - p->sbase) * 100.0f;
+    per = (int32_t)(c / p->sper + 1000.0f) - 1000;   /* (floor) */
+    for (i = per - 1; i <= per + 1; i++)
+        for (s = 0; s < p->sn && s < 13; s++) {
+            float x = (float)i * p->sper + p->sc[s], d = fm_fabsf(x - c);
+            if (d < bd - 0.01f) { bd = d; best = x; }
+        }
+    return p->sbase + best * 0.01f - m;
+}
+
 /* a new grain from voice vi */
 static void spawn(int vi, float lfo, float size_s, float gnorm)
 {
@@ -694,12 +711,12 @@ static void spawn(int vi, float lfo, float size_s, float gnorm)
     semis = rnd() * sp2 * 0.6f;         /* scattered in pitch a little; past the middle, octaves and fifths now and then */
     if (p->spray > 0.55f && rndu() < (p->spray - 0.55f) * 1.4f) {
         float r = rndu();
-        semis += r < 0.6f ? 12.0f : r < 0.85f ? 7.0f : r < 0.95f ? 19.0f : -12.0f;
+        semis += snap_iv(v->m, r < 0.6f ? 12.0f : r < 0.85f ? 7.0f : r < 0.95f ? 19.0f : -12.0f);
     }
     if (p->halo != HALO_OFF && p->halo < NHALO && rndu() < p->hamt) {   /* HALO: up into the chord's intervals */
         static const int8_t IV[NHALO][4] = {{0, 0, 0, 0}, {12, 12, 12, 12}, {7, 7, 7, 7}, {7, 12, 7, 12},
                                             {4, 7, 12, 16}, {3, 7, 12, 15}, {5, 7, 12, 14}, {4, 7, 11, 14}};
-        semis += (float)IV[p->halo][(E.rng >> 7) & 3u];
+        semis += snap_iv(v->m, (float)IV[p->halo][(E.rng >> 7) & 3u]);
     }
     g->rmul = fm_exp2f(semis * (1.0f / 12.0f));
     g->ph = 0.0f;

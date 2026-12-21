@@ -33,6 +33,9 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
                                          * cloud wanders through the phrase */
     float bpm, swing, pump;             /* PULSE: tempo (an outside MIDI clock wins: g_tempo), swing, the pumping */
     uint8_t ltarget, halo, tex, press, pulse;   /* LFO_*, HALO_*, TEX_*, PRESS_*, PULSE_* */
+    /* (plugin) the SCALE the keys play in: the HALO's and SPRAY's intervals land on its steps. sn 0: as they are */
+    uint8_t sn;
+    float sper, sbase, sc[13];          /* its period and steps (cents), its root (MIDI) */
 } gparams_t;
 
 void g_init(void);
