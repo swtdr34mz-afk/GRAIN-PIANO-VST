@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 swtdr34mz */
 #include "PluginEditor.h"
-#include "KnobArt.h"
 #include "SwtdGesture.h"
 #include "SwtdMidiLearn.h"
 #include "SwtdPresets.h"
@@ -17,34 +16,30 @@ using R2 = juce::Rectangle<float>;
 
 namespace {
 constexpr float PI = 3.14159265f;
-constexpr float SWEEP = 145.0f * PI / 180.0f;     /* a knob turns +-145 degrees from straight up */
-constexpr float ART = 2.0f;                        /* the background's pixels per unit */
-/* the colours: piano-black lacquer, gold leaf for the print, one warm light for everything that glows */
-const Colour LACQ(0xff0b0a0c), GOLD(0xffd9b25f), GOLD_DIM(0xff9c7d3e), LIGHT(0xfff0b54a), INK(0xffe8dcc0);
+constexpr float SWEEP = 0.75f * PI;              /* a knob's ring: -135 .. +135 degrees */
+/* the SWTD look (as in D4WN): night, plain dark panels, recessed wells, hairlines; one light colour, cyan */
+const Colour BG(0xff05080c), COAT(0xff0b1015), COAT_HI(0xff111820), WELL(0xff070a0e), LINE(0xff18222b), LINE_HI(0xff243039);
+const Colour TEXT(0xffe9eef0), DIM(0xff6f7882), GLOW(0xff00d4ff);
 const R2 DISPLAY(250.0f, 84.0f, 780.0f, 250.0f);
 
 inline juce::uint32 hashU(juce::uint32 x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
 inline float hashF(juce::uint32 x) { return (float)(hashU(x) & 0xffffff) / 16777216.0f; }
-inline float sstep(float a, float b, float x) { float t = juce::jlimit(0.0f, 1.0f, (x - a) / (b - a)); return t * t * (3.0f - 2.0f * t); }
 
-/* ---- the fonts (made with the first window, freed with the last) ---- */
-struct Fonts {
-    juce::Typeface::Ptr wide, semi, pixel;
-};
+/* ---- the fonts (made with the first window, freed with the last): Chakra Petch, as D4WN ---- */
+struct Fonts { juce::Typeface::Ptr bold, semi, heavy; };
 Fonts *fonts = nullptr;
 Fonts &F()
 {
     if (fonts == nullptr) {
         fonts = new Fonts();
-        fonts->wide = juce::Typeface::createSystemTypefaceFor(BinaryData::MichromaRegular_ttf, BinaryData::MichromaRegular_ttfSize);
-        fonts->semi = juce::Typeface::createSystemTypefaceFor(BinaryData::FiraSansSemiBold_ttf, BinaryData::FiraSansSemiBold_ttfSize);
-        fonts->pixel = juce::Typeface::createSystemTypefaceFor(BinaryData::PressStart2PRegular_ttf, BinaryData::PressStart2PRegular_ttfSize);
+        fonts->bold = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchSemiBold_ttf, BinaryData::ChakraPetchSemiBold_ttfSize);
+        fonts->semi = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchMedium_ttf, BinaryData::ChakraPetchMedium_ttfSize);
+        fonts->heavy = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchBold_ttf, BinaryData::ChakraPetchBold_ttfSize);
     }
     return *fonts;
 }
-juce::Font wide(float h) { return juce::Font(juce::FontOptions(F().wide).withHeight(h)); }
-juce::Font semi(float h) { return juce::Font(juce::FontOptions(F().semi).withHeight(h)); }
-juce::Font pixel(float h) { return juce::Font(juce::FontOptions(F().pixel).withHeight(h)); }
+juce::Font font(float h, bool bold = true) { return juce::Font(juce::FontOptions(bold ? F().bold : F().semi).withHeight(h)); }
+juce::Font mono(float h) { return juce::Font(juce::FontOptions(F().heavy).withHeight(h)); }
 
 /* text that fits its width: squeezed a little (never below 80 %), else smaller */
 void fitText(juce::Graphics &g, const juce::String &t, R2 r, juce::Font f, juce::Justification j = juce::Justification::centred)
@@ -60,75 +55,131 @@ void fitText(juce::Graphics &g, const juce::String &t, R2 r, juce::Font f, juce:
     g.drawText(t, r, j, false);
 }
 
-/* gold leaf print on the lacquer: the leaf, its edge catching the lamp, worn thin here and there */
-void goldPrint(juce::Graphics &g, const juce::String &t, R2 r, juce::Font f, juce::uint32 seed,
-               juce::Justification j = juce::Justification::centred)
+/* worn, lived-in light: no two lamps alike - a little brightness and tint per lamp, now and then a tired one */
+float lampLevel(juce::uint32 seed, int i)
 {
-    g.setColour(Colour(0x90000000));
-    fitText(g, t, r.translated(0.0f, 0.8f), f, j);
-    juce::ColourGradient cg(Colour(0xfff3d58e), r.getX(), r.getY(), Colour(0xffa98235), r.getX() + r.getHeight() * 0.6f, r.getBottom(), false);
-    cg.addColour(0.45, GOLD.interpolatedWith(Colour(0xffc79d4c), hashF(seed)));
-    g.setGradientFill(cg);
-    fitText(g, t, r, f, j);
+    juce::Random rnd((juce::int64)seed * 7919 + i * 104729 + 17);
+    const float x = rnd.nextFloat();
+    return x < 0.08f ? 0.6f + 0.1f * rnd.nextFloat() : 0.84f + 0.2f * rnd.nextFloat();
+}
+Colour lampTint(Colour c, juce::uint32 seed, int i)
+{
+    juce::Random rnd((juce::int64)seed * 6151 + i * 3571 + 5);
+    const float h = c.getHue() + (rnd.nextFloat() - 0.5f) * 0.022f;
+    return Colour::fromHSV(h - std::floor(h), juce::jlimit(0.0f, 1.0f, c.getSaturation() * (0.9f + 0.18f * rnd.nextFloat())),
+                           c.getBrightness() * lampLevel(seed, i), c.getFloatAlpha());
+}
+float breath = 0.5f;                             /* the light breathes, slowly */
+
+/* a few specks of dust and, now and then, a hair - few, faint, never the same twice */
+void dust(juce::Graphics &g, R2 r, juce::uint32 seed, float amount = 1.0f)
+{
+    if (r.isEmpty()) return;
+    juce::Random rnd((juce::int64)seed * 2654435761u + (juce::int64)r.getWidth() * 31 + (juce::int64)r.getHeight());
+    const int n = juce::jlimit(0, 9, juce::roundToInt(r.getWidth() * r.getHeight() / 5200.0f * amount * (0.5f + rnd.nextFloat())));
+    for (int i = 0; i < n; ++i) {
+        const float x = r.getX() + rnd.nextFloat() * r.getWidth(), y = r.getY() + rnd.nextFloat() * r.getHeight();
+        const float sz = 0.7f + rnd.nextFloat() * rnd.nextFloat() * 1.4f;
+        g.setColour(Colour(0xffd8dde0).withAlpha(0.07f + 0.15f * rnd.nextFloat()));
+        g.fillEllipse(x, y, sz, sz * (0.7f + 0.5f * rnd.nextFloat()));
+    }
+    if (rnd.nextFloat() < 0.22f * amount && r.getWidth() > 30 && r.getHeight() > 12) {
+        const float x = r.getX() + rnd.nextFloat() * r.getWidth(), y = r.getY() + rnd.nextFloat() * r.getHeight();
+        const float len = 6.0f + rnd.nextFloat() * juce::jmin(18.0f, r.getWidth() * 0.3f), a = rnd.nextFloat() * 2.0f * PI;
+        const float bend = (rnd.nextFloat() - 0.5f) * len * 0.6f;
+        juce::Path p;
+        p.startNewSubPath(x, y);
+        p.quadraticTo(x + std::cos(a) * len * 0.5f - std::sin(a) * bend, y + std::sin(a) * len * 0.5f + std::cos(a) * bend,
+                      x + std::cos(a) * len, y + std::sin(a) * len);
+        g.saveState();
+        g.reduceClipRegion(r.toNearestInt());
+        g.setColour(Colour(0xffcfd4d6).withAlpha(0.13f));
+        g.strokePath(p, juce::PathStrokeType(0.6f));
+        g.restoreState();
+    }
 }
 
-/* ---- the background: piano-black lacquer, pixel by pixel ----
-   A deep warm black with a faint depth; the desk lamp (above the panel's top left) seen in the gloss as a broad soft
-   pool and its softbox mirrored as a blurred bright patch; in that light only, the polish's fine circular swirls,
-   a fingerprint or two; dust settled between the parts, never on them. */
-juce::Image lacquer(int w, int h, float scale, const std::vector<R2> &parts)
+void glowText(juce::Graphics &g, const juce::String &t, R2 r, juce::Justification j, float h, Colour c = GLOW)
 {
-    juce::Image img(juce::Image::RGB, w, h, false, juce::SoftwareImageType());
-    juce::Image::BitmapData bd(img, juce::Image::BitmapData::writeOnly);
-    const float W = (float)w / scale, H = (float)h / scale;
-    /* the softbox's mirror image: a soft rounded patch up left */
-    const float bx = W * 0.1f, by = H * 0.475f, bw = W * 0.11f, bh = H * 0.02f;   /* (in the free lacquer under the left macro) */
-    for (int y = 0; y < h; ++y) {
-        const float Y = (float)y / scale;
-        auto *row = bd.getLinePointer(y);
-        for (int x = 0; x < w; ++x) {
-            const float X = (float)x / scale;
-            /* the broad pool: brighter towards the lamp, the lacquer's depth */
-            const float dx = (X - W * 0.18f) / W, dy = (Y + H * 0.15f) / H;
-            const float pool = 0.055f * std::exp(-(dx * dx * 2.2f + dy * dy * 1.6f));
-            /* the softbox, blurred (the lacquer is a mirror, but a soft one) */
-            const float qx = std::abs(X - bx) - bw * 0.5f, qy = std::abs(Y - by) - bh * 0.5f;
-            const float out = std::sqrt(juce::jmax(0.0f, qx) * juce::jmax(0.0f, qx) + juce::jmax(0.0f, qy) * juce::jmax(0.0f, qy)) + juce::jmin(0.0f, juce::jmax(qx, qy));
-            const float box = 0.07f * (1.0f - sstep(-3.0f, 16.0f, out)) * (0.75f + 0.25f * sstep(-bh, bh, Y - by));
-            /* the window behind the player, mirrored along the top edge: a long soft band */
-            const float band = 0.03f * std::exp(-((Y - H * 0.035f) * (Y - H * 0.035f)) / (2.0f * 18.0f * 18.0f)) * sstep(0.0f, W * 0.3f, X) * (1.0f - sstep(W * 0.55f, W * 0.95f, X));
-            float v = 0.028f + pool + band + box * 0.0f;
-            const float lit = juce::jlimit(0.0f, 1.0f, (pool + band) * 9.0f);
-            /* the polish's swirls: fine circles around a few centres, only where the light falls */
-            if (lit > 0.02f) {
-                const juce::uint32 cell = (juce::uint32)((int)(X / 90.0f) * 73 + (int)(Y / 90.0f) * 131);
-                const float cx = ((int)(X / 90.0f) + hashF(cell)) * 90.0f, cy = ((int)(Y / 90.0f) + hashF(cell + 7u)) * 90.0f;
-                const float rr = std::sqrt((X - cx) * (X - cx) + (Y - cy) * (Y - cy));
-                const float sw = std::sin(rr * 2.6f + hashF(cell + 3u) * 6.0f) * std::sin(rr * 0.37f + 1.0f);
-                v += lit * 0.006f * juce::jmax(0.0f, sw);
-                const float n = hashF((juce::uint32)(x * 7919 + y * 104729));
-                v += lit * 0.004f * (n - 0.5f);    /* (the clear coat's faint orange peel) */
-            }
-            const float r = v * 1.02f, gg = v * 0.98f, b = v * 1.04f;
-            row[x * 3 + 0] = (juce::uint8)juce::jlimit(0, 255, (int)(b * 255.0f));
-            row[x * 3 + 1] = (juce::uint8)juce::jlimit(0, 255, (int)(gg * 255.0f));
-            row[x * 3 + 2] = (juce::uint8)juce::jlimit(0, 255, (int)(r * 255.0f));
+    g.setFont(mono(h));
+    const float rad[] = { 3.0f, 1.5f }, al[] = { 0.05f, 0.12f };
+    for (int k = 0; k < 2; ++k) {
+        g.setColour(c.withAlpha(al[k]));
+        for (int i = 0; i < 8; ++i) {
+            const float a = (float)i * 2.0f * PI / 8.0f;
+            g.drawText(t, r.translated(std::cos(a) * rad[k], std::sin(a) * rad[k]), j, false);
         }
     }
-    {   /* dust, between the parts only; a fingerprint near the macros, seen in the light */
-        juce::Graphics g(img);
-        g.addTransform(juce::AffineTransform::scale(scale));
-        for (int i = 0; i < 1400; ++i) {
-            const P2 p(hashF((juce::uint32)i * 3u + 1u) * W, hashF((juce::uint32)i * 3u + 2u) * H);
-            bool onPart = false;
-            for (auto &pr : parts) if (pr.expanded(3.0f).contains(p)) { onPart = true; break; }
-            if (onPart) continue;
-            const float s = 0.35f + 0.9f * hashF((juce::uint32)i * 5u + 9u);
-            g.setColour(Colour(0xffb8b0a0).withAlpha(0.05f + 0.12f * hashF((juce::uint32)i + 77u)));
-            g.fillEllipse(p.x, p.y, s, s * (0.7f + 0.5f * hashF((juce::uint32)i + 5u)));
+    g.setColour(c.interpolatedWith(juce::Colours::white, 0.4f));
+    g.drawText(t, r, j, false);
+}
+
+/* the SWTD button: a dark field with a hairline in the light; on, it fills with light from inside */
+void cap(juce::Graphics &g, R2 r, float on, juce::uint32 seed)
+{
+    r = r.reduced(0.5f);
+    if (on <= 0.0f) {
+        g.setColour(Colour(0xff0c0d10));
+        g.fillRect(r);
+        g.setColour(GLOW.withAlpha(0.28f));
+        g.drawRect(r, 1.0f);
+        dust(g, r.reduced(2.0f), seed, 0.6f);
+        return;
+    }
+    const Colour l = lampTint(GLOW, seed, 0).withMultipliedBrightness(0.9f + 0.12f * breath);
+    g.setColour(l.withMultipliedBrightness(0.78f).withAlpha(on));
+    g.fillRect(r);
+    g.setGradientFill(juce::ColourGradient(l.interpolatedWith(juce::Colours::white, 0.18f).withAlpha(on * 0.55f), r.getCentreX(), r.getCentreY(),
+                                           l.withAlpha(0.0f), r.getX(), r.getY(), true));
+    g.fillRect(r);
+    for (auto [e, a] : { std::pair<float, float>{ 1.0f, 0.32f }, { 2.5f, 0.16f }, { 4.5f, 0.08f } }) {
+        g.setColour(l.withAlpha(a * on));
+        g.drawRoundedRectangle(r.expanded(e), 1.5f + e, e > 1.0f ? 2.2f : 1.0f);
+    }
+    g.setColour(juce::Colours::black.withAlpha(0.12f));
+    g.drawRect(r, 1.0f);
+    dust(g, r.reduced(2.0f), seed, 0.5f);
+}
+
+/* the SWTD knob: a ring of segments that light up to the value (one soft glow behind them), a dot and a pointer */
+void ringKnob(juce::Graphics &g, juce::Point<float> c, float size, float v, juce::uint32 var)
+{
+    const float a0 = -SWEEP, a1 = SWEEP, av = a0 + (a1 - a0) * v;
+    const float cx = c.x, cy = c.y, R = size * 0.5f;
+    const int n = juce::jlimit(11, 25, juce::roundToInt(size / 2.6f));
+    const float len = juce::jmax(3.0f, R * 0.26f), w = juce::jmax(1.6f, R * 1.5f * PI / (float)n * 0.55f);
+    if (av - a0 > 0.01f) {
+        const Colour l = GLOW.withMultipliedBrightness(0.92f + 0.1f * breath);
+        const float rm = R - len * 0.5f;
+        for (auto [extra, a] : { std::pair<float, float>{ 0.55f, 0.05f }, { 0.35f, 0.07f }, { 0.18f, 0.09f } }) {
+            juce::Path arc;
+            arc.addCentredArc(cx, cy, rm + len * extra * 0.5f, rm + len * extra * 0.5f, 0.0f, a0, av, true);
+            g.setColour(l.withAlpha(a));
+            g.strokePath(arc, juce::PathStrokeType(len * (1.0f + extra * 2.0f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
-    return img;
+    for (int i = 0; i < n; ++i) {
+        const float t = (float)i / (float)(n - 1), a = a0 + (a1 - a0) * t;
+        const bool lit = t <= v + 0.5f / (float)n && v > 0.0f;
+        const float r0 = R - len, r1 = R;
+        juce::Line<float> seg(cx + std::sin(a) * r0, cy - std::cos(a) * r0, cx + std::sin(a) * r1, cy - std::cos(a) * r1);
+        if (lit) {
+            const Colour l = lampTint(GLOW, var, i);
+            g.setColour(l);
+            g.drawLine(seg, w);
+            g.setColour(l.interpolatedWith(juce::Colours::white, 0.45f).withAlpha(0.6f));
+            g.drawLine(seg, juce::jmax(0.7f, w * 0.3f));
+        } else {
+            g.setColour(LINE_HI.withAlpha(0.85f));
+            g.drawLine(seg, w);
+        }
+    }
+    const float dot = juce::jmax(3.0f, R * 0.22f);
+    g.setColour(Colour(0xff0b0c0f));
+    g.fillEllipse(cx - dot - 1.0f, cy - dot - 1.0f, (dot + 1.0f) * 2.0f, (dot + 1.0f) * 2.0f);
+    g.setColour(TEXT);
+    g.drawLine(cx, cy, cx + std::sin(av) * (R - len - 2.5f), cy - std::cos(av) * (R - len - 2.5f), juce::jmax(2.0f, R * 0.12f));
+    g.fillEllipse(cx - dot, cy - dot, dot * 2.0f, dot * 2.0f);
 }
 
 std::atomic<juce::Image *> background{ nullptr };
@@ -137,7 +188,6 @@ void releaseBackground() { delete background.exchange(nullptr); }
 
 UiResources::~UiResources()
 {
-    releaseKnobPictures();
     releaseBackground();
     delete fonts;
     fonts = nullptr;
@@ -171,30 +221,12 @@ bool Knob::hitTest(int x, int y)
 }
 void Knob::paint(juce::Graphics &g)
 {
-    const float n = norm();
     const P2 c((float)getWidth() * 0.5f, d * 0.5f + 12.0f);
-    /* the scale on the lacquer: fine gold ticks, the arc lit up to the value */
-    const int ticks = gpx::isList(param) ? juce::jmax(2, gpx::listCount(param)) : 11;
-    for (int i = 0; i < ticks; ++i) {
-        const float a = -SWEEP + 2.0f * SWEEP * (float)i / (float)(ticks - 1);
-        const float r0 = d * 0.6f, r1 = d * (i == 0 || i == ticks - 1 ? 0.7f : 0.66f);
-        g.setColour(GOLD_DIM.withAlpha(0.75f));
-        g.drawLine(c.x + std::sin(a) * r0, c.y - std::cos(a) * r0, c.x + std::sin(a) * r1, c.y - std::cos(a) * r1, 1.0f);
-    }
-    {
-        juce::Path arc;
-        const float r = d * 0.6f;
-        arc.addCentredArc(c.x, c.y, r, r, 0.0f, -SWEEP, -SWEEP + 2.0f * SWEEP * n, true);
-        g.setColour(LIGHT.withAlpha(0.18f));
-        g.strokePath(arc, juce::PathStrokeType(3.2f));
-        g.setColour(LIGHT.withAlpha(0.65f));
-        g.strokePath(arc, juce::PathStrokeType(1.1f));
-    }
-    paintKnob(g, c, d, -SWEEP + 2.0f * SWEEP * n, variant);
-    /* its value under it, in the panel's warm light */
-    const R2 vr(0.0f, d + 18.0f, (float)getWidth(), 15.0f);
-    g.setColour(hover || dragging ? LIGHT : LIGHT.withAlpha(0.78f));
-    fitText(g, shownText, vr, semi(12.5f));
+    ringKnob(g, c, d, norm(), variant);
+    /* its value under it */
+    const R2 vr(0.0f, d + 17.0f, (float)getWidth(), 15.0f);
+    g.setColour(hover || dragging ? TEXT : DIM.interpolatedWith(TEXT, 0.35f));
+    fitText(g, shownText, vr, mono(12.0f));
 }
 void Knob::mouseDown(const juce::MouseEvent &e)
 {
@@ -241,31 +273,11 @@ void CapButton::paint(juce::Graphics &g)
 {
     const float l = lit ? lit() : 0.0f;
     shown = l;
-    auto r = getLocalBounds().toFloat().reduced(3.0f);
-    const float cr = r.getHeight() * 0.32f;
-    /* its shadow, the gold ring, the black cap */
-    g.setColour(Colour(0x70000000));
-    g.fillRoundedRectangle(r.translated(0.0f, 1.6f), cr);
-    juce::ColourGradient ring(Colour(0xfff0d28a), r.getX(), r.getY(), Colour(0xff7c5d24), r.getX(), r.getBottom(), false);
-    g.setGradientFill(ring);
-    g.fillRoundedRectangle(r, cr);
-    auto cap = r.reduced(1.6f);
-    if (down) cap = cap.translated(0.0f, 0.6f);
-    juce::ColourGradient cg(Colour(0xff2a272b), cap.getX(), cap.getY(), Colour(0xff09080a), cap.getX(), cap.getBottom(), false);
-    g.setGradientFill(cg);
-    g.fillRoundedRectangle(cap, cr - 1.0f);
-    if (l > 0.01f) {                               /* lit from inside: the middle brightest, deeper to the edge */
-        juce::ColourGradient glow(LIGHT.withAlpha(0.55f * l), cap.getCentreX(), cap.getCentreY(),
-                                  LIGHT.withAlpha(0.0f), cap.getX(), cap.getY(), true);
-        g.setGradientFill(glow);
-        g.fillRoundedRectangle(cap, cr - 1.0f);
-    }
-    /* the cap's gloss: the lamp's softbox as a soft band at the top */
-    juce::ColourGradient gl(Colour(0x22ffffff), cap.getX(), cap.getY(), Colour(0x00ffffff), cap.getX(), cap.getY() + cap.getHeight() * 0.5f, false);
-    g.setGradientFill(gl);
-    g.fillRoundedRectangle(cap.reduced(1.5f, 1.0f).withHeight(cap.getHeight() * 0.5f), cr - 2.0f);
-    g.setColour(l > 0.5f ? Colour(0xfffff1cf) : GOLD.withAlpha(0.95f));
-    fitText(g, text, cap.reduced(4.0f, 0.0f), semi(13.0f));
+    auto r = getLocalBounds().toFloat().reduced(4.0f);
+    cap(g, r, l > 0.01f ? 0.85f * l : 0.0f, variant * 977u + 13u);
+    if (down) { g.setColour(juce::Colours::white.withAlpha(0.08f)); g.fillRect(r); }
+    g.setColour(l > 0.5f ? Colour(0xff050607) : GLOW.interpolatedWith(TEXT, 0.35f));
+    fitText(g, text, r.reduced(4.0f, 0.0f), font(13.5f));
 }
 void CapButton::mouseDown(const juce::MouseEvent &e)
 {
@@ -315,7 +327,7 @@ void Cloud::step()
         for (int x = 0; x < gw; ++x) {
             const float a = juce::jmin(1.0f, acc[(size_t)(y * gw + x)]);
             const float t = juce::jmin(1.0f, a * 1.6f);
-            bd.setPixelColour(x, y, Colour::fromFloatRGBA(1.0f, 0.62f + 0.3f * t, 0.22f + 0.6f * t * t, a * 0.9f));
+            bd.setPixelColour(x, y, Colour::fromFloatRGBA(0.1f + 0.8f * t * t, 0.75f + 0.25f * t, 1.0f, a * 0.85f));
         }
     repaint();
 }
@@ -324,12 +336,10 @@ void Cloud::paint(juce::Graphics &g)
 {
     const R2 r = getLocalBounds().toFloat();
     const float W = r.getWidth(), H = r.getHeight();
-    /* the screen behind the glass */
-    juce::ColourGradient bg(Colour(0xff0b0c12), W * 0.5f, H * 0.45f, Colour(0xff020203), 0.0f, 0.0f, true);
-    g.setGradientFill(bg);
+    g.setColour(WELL);
     g.fillRect(r);
     const float top = 34.0f, bot = H - 40.0f, mid = (top + bot) * 0.5f, band = (bot - top) * 0.5f;
-    /* the sample's outline: the note's loudness along it, mirrored, a faint gold wire */
+    /* the sample's outline: the note's loudness along it, mirrored, a faint line */
     {
         juce::Path p, q;
         for (int i = 0; i < 96; ++i) {
@@ -337,18 +347,18 @@ void Cloud::paint(juce::Graphics &g)
             if (i == 0) { p.startNewSubPath(x, mid - a); q.startNewSubPath(x, mid + a); }
             else { p.lineTo(x, mid - a); q.lineTo(x, mid + a); }
         }
-        g.setColour(GOLD.withAlpha(0.22f));
+        g.setColour(GLOW.withAlpha(0.2f));
         g.strokePath(p, juce::PathStrokeType(1.0f));
         g.strokePath(q, juce::PathStrokeType(1.0f));
-        g.setColour(GOLD.withAlpha(0.06f));
+        g.setColour(LINE_HI);
         g.drawHorizontalLine((int)mid, 16.0f, W - 16.0f);
     }
     /* the voices' places as they scan through their notes */
     for (int i = 0; i < G_NV; ++i) {
         if (!v.von[i]) continue;
         const float x = 16.0f + (W - 32.0f) * (float)v.vpos[i] / 255.0f;
-        juce::ColourGradient cg(LIGHT.withAlpha(0.0f), x, top, LIGHT.withAlpha(0.0f), x, bot, false);
-        cg.addColour(0.5, LIGHT.withAlpha(0.32f));
+        juce::ColourGradient cg(GLOW.withAlpha(0.0f), x, top, GLOW.withAlpha(0.0f), x, bot, false);
+        cg.addColour(0.5, GLOW.withAlpha(0.35f));
         g.setGradientFill(cg);
         g.fillRect(x - 0.6f, top, 1.2f, bot - top);
     }
@@ -358,27 +368,26 @@ void Cloud::paint(juce::Graphics &g)
         g.drawImage(glow, r, juce::RectanglePlacement::stretchToFit);
     }
     for (auto &m : motes) {
-        const float a = juce::jlimit(0.0f, 1.0f, m.life) * 0.9f, s = m.size;
-        g.setColour(Colour(0xffffc56a).interpolatedWith(Colour(0xfffff3d6), m.heat).withAlpha(a * 0.35f));
-        g.fillEllipse(m.x - s * 1.8f, m.y - s * 1.8f, s * 3.6f, s * 3.6f);
-        g.setColour(Colour(0xfffff0cc).withAlpha(a));
-        g.fillEllipse(m.x - s * 0.5f, m.y - s * 0.5f, s, s);
+        const float a = juce::jlimit(0.0f, 1.0f, m.life) * 0.9f, sz = m.size;
+        g.setColour(GLOW.interpolatedWith(Colour(0xffe8fbff), m.heat).withAlpha(a * 0.3f));
+        g.fillEllipse(m.x - sz * 1.8f, m.y - sz * 1.8f, sz * 3.6f, sz * 3.6f);
+        g.setColour(Colour(0xffeafcff).withAlpha(a));
+        g.fillEllipse(m.x - sz * 0.5f, m.y - sz * 0.5f, sz, sz);
     }
-    /* the words: the preset in the handheld's pixel type, the macros, the tempo */
-    g.setColour(LIGHT);
-    fitText(g, preset, R2(16.0f, 10.0f, W * 0.6f, 16.0f), pixel(12.0f), juce::Justification::centredLeft);
-    g.setColour(INK.withAlpha(0.65f));
+    /* the words */
+    glowText(g, preset, R2(16.0f, 9.0f, W * 0.6f, 18.0f), juce::Justification::centredLeft, 16.0f);
+    g.setColour(DIM);
     fitText(g, (v.hostTempo ? "DAW " : "") + juce::String(juce::roundToInt(v.bpm)) + " BPM", R2(W - 176.0f, 10.0f, 160.0f, 16.0f),
-            semi(13.0f), juce::Justification::centredRight);
+            mono(13.0f), juce::Justification::centredRight);
     if (v.memory) {
-        g.setColour(LIGHT.withAlpha(0.6f + 0.4f * std::sin((float)frame * 0.12f)));
-        fitText(g, "MEMORY", R2(W * 0.5f - 60.0f, 10.0f, 120.0f, 16.0f), pixel(10.0f));
+        g.setColour(GLOW.withAlpha(0.6f + 0.4f * std::sin((float)frame * 0.12f)));
+        fitText(g, "MEMORY", R2(W * 0.5f - 60.0f, 10.0f, 120.0f, 16.0f), mono(13.0f));
     }
     /* the LOOP: its bars, the notes in it, where it is */
     {
         const R2 lr(16.0f, H - 26.0f, W - 32.0f, 12.0f);
         const int bars = juce::jmax(1, v.loopBars);
-        g.setColour(GOLD.withAlpha(0.18f));
+        g.setColour(LINE_HI);
         g.drawRect(lr, 1.0f);
         for (int b = 1; b < bars; ++b)
             g.fillRect(lr.getX() + lr.getWidth() * (float)b / (float)bars, lr.getY(), 1.0f, lr.getHeight());
@@ -386,27 +395,28 @@ void Cloud::paint(juce::Graphics &g)
             if (v.evKind[i] != 0) continue;
             const float x = lr.getX() + lr.getWidth() * v.evWhere[i];
             const float y = lr.getBottom() - 2.0f - (lr.getHeight() - 4.0f) * juce::jlimit(0.0f, 1.0f, (v.evPitch[i] - 36.0f) / 60.0f);
-            g.setColour(LIGHT.withAlpha(0.8f));
+            g.setColour(GLOW.withAlpha(0.85f));
             g.fillRect(x - 1.0f, y - 1.0f, 2.0f, 2.0f);
         }
         if (v.loopPlay || v.loopRec) {
             const float x = lr.getX() + lr.getWidth() * v.loopWhere;
-            g.setColour(v.loopRec == 2 ? Colour(0xffff6a4a) : LIGHT);
+            g.setColour(v.loopRec == 2 ? Colour(0xffff3b4e) : GLOW);
             g.fillRect(x - 1.0f, lr.getY() - 2.0f, 2.0f, lr.getHeight() + 4.0f);
         }
-        g.setColour(INK.withAlpha(0.55f));
+        g.setColour(DIM);
         juce::String st = v.loopRec == 1 ? "COUNT-IN" : v.loopRec == 2 ? "REC" : v.loopPlay ? "PLAY" : "LOOP";
         fitText(g, st + "  " + juce::String(bars) + (bars == 1 ? " BAR" : " BARS"), R2(W - 176.0f, H - 44.0f, 160.0f, 14.0f),
-                semi(11.5f), juce::Justification::centredRight);
-        fitText(g, macro1 + "   " + macro2, R2(16.0f, H - 44.0f, W * 0.6f, 14.0f), semi(11.5f), juce::Justification::centredLeft);
+                mono(11.5f), juce::Justification::centredRight);
+        fitText(g, macro1 + "   " + macro2, R2(16.0f, H - 44.0f, W * 0.6f, 14.0f), mono(11.5f), juce::Justification::centredLeft);
     }
-    /* the glass: its reflection (soft, no edges), the bezel's shadow at the top */
-    juce::ColourGradient refl(Colour(0x14ffffff), 0.0f, 0.0f, Colour(0x00ffffff), W * 0.45f, H * 0.7f, false);
-    g.setGradientFill(refl);
+    /* the glass: a soft sheen, faint scanlines, dust */
+    g.setGradientFill(juce::ColourGradient(Colour(0x10ffffff), 0.0f, 0.0f, juce::Colours::transparentWhite, W * 0.4f, H, false));
     g.fillRect(r);
-    juce::ColourGradient sh(Colour(0x80000000), 0.0f, 0.0f, Colour(0x00000000), 0.0f, 10.0f, false);
-    g.setGradientFill(sh);
-    g.fillRect(r.withHeight(10.0f));
+    g.setColour(Colour(0x09000000));
+    for (float y = 1.0f; y < H; y += 3.0f) g.drawHorizontalLine((int)y, 0.0f, W);
+    dust(g, r, 77u, 1.2f);
+    g.setColour(LINE);
+    g.drawRect(r, 1.0f);
 }
 
 /* ------------------------------------------------------------------------------------------ panel --- */
@@ -535,59 +545,56 @@ void Panel::timerCallback()
     cloud.macro1 = gp::MACRO[prog % NPRESET][0].name;
     cloud.macro2 = gp::MACRO[prog % NPRESET][1].name;
     cloud.step();
-    const int gen = knobPictureGeneration();
-    if (gen != seenGeneration) { seenGeneration = gen; for (auto *k : knobs) k->repaint(); }
+    breath = 0.5f + 0.5f * std::sin((float)(juce::Time::getMillisecondCounter() % 6000u) / 6000.0f * 2.0f * PI);
 }
 
 void Panel::paint(juce::Graphics &g)
 {
     if (background.load() == nullptr) {
-        std::vector<R2> parts;
-        for (auto *c : getChildren()) parts.push_back(c->getBounds().toFloat());
-        auto *img = new juce::Image(lacquer((int)(W * ART), (int)(H * ART), ART, parts));
-        {   /* the print: gold leaf; the inlays; the logo; the cloud's bezel */
+        constexpr float ART = 2.0f;
+        auto *img = new juce::Image(juce::Image::RGB, (int)(W * ART), (int)(H * ART), true, juce::SoftwareImageType());
+        {
             juce::Graphics bg(*img);
             bg.addTransform(juce::AffineTransform::scale(ART));
-            /* the bezel round the glass: a thin gold rim in black */
-            const R2 bz = DISPLAY.expanded(9.0f);
-            bg.setColour(Colour(0xff030304));
-            bg.fillRoundedRectangle(bz, 7.0f);
-            juce::ColourGradient rim(Colour(0xffe9c879), bz.getX(), bz.getY(), Colour(0xff6c5121), bz.getRight(), bz.getBottom(), false);
-            bg.setGradientFill(rim);
-            bg.drawRoundedRectangle(bz.reduced(0.5f), 7.0f, 1.3f);
-            /* the logo: GRAIN PIANO in the handheld's pixel type, gold leaf */
-            goldPrint(bg, "GRAIN PIANO", R2(36.0f, 22.0f, 420.0f, 34.0f), pixel(24.0f), 11, juce::Justification::centredLeft);
-            /* the sections: their names between two gold inlay lines, a hairline between neighbours */
+            bg.fillAll(BG);
+            /* the head: the name, the maker */
+            bg.setColour(TEXT);
+            fitText(bg, "GRAIN PIANO", R2(36.0f, 20.0f, 360.0f, 40.0f), mono(34.0f), juce::Justification::centredLeft);
+            bg.setColour(GLOW);
+            bg.fillRect(38.0f, 60.0f, 46.0f, 2.0f);
+            bg.setColour(DIM);
+            fitText(bg, "GRANULAR GRAND", R2(96.0f, 54.0f, 200.0f, 14.0f), font(12.0f), juce::Justification::centredLeft);
+            /* the cloud's frame, the macros' panels */
+            for (auto rr : { DISPLAY.expanded(8.0f), R2(30.0f, 84.0f, 205.0f, 250.0f), R2((float)W - 235.0f, 84.0f, 205.0f, 250.0f) }) {
+                bg.setColour(COAT);
+                bg.fillRoundedRectangle(rr, 4.0f);
+                bg.setColour(LINE);
+                bg.drawRoundedRectangle(rr.reduced(0.5f), 4.0f, 1.0f);
+                dust(bg, rr, (juce::uint32)(rr.getX() * 7.0f), 1.0f);
+            }
+            /* the sections: plain dark panels, their names */
+            for (auto &sc : sections) {
+                bg.setColour(COAT);
+                bg.fillRoundedRectangle(sc.area, 4.0f);
+                bg.setColour(LINE);
+                bg.drawRoundedRectangle(sc.area.reduced(0.5f), 4.0f, 1.0f);
+                dust(bg, sc.area, (juce::uint32)(sc.area.getX() * 13.0f + sc.area.getY()), 0.8f);
+                bg.setColour(GLOW.withAlpha(0.85f));
+                fitText(bg, sc.name, R2(sc.area.getX() + 12.0f, sc.area.getY() + 6.0f, sc.area.getWidth() - 24.0f, 16.0f), font(12.5f),
+                        juce::Justification::centredLeft);
+                bg.setColour(GLOW.withAlpha(0.22f));
+                bg.fillRect(sc.area.getX() + 12.0f, sc.area.getY() + 23.0f, sc.area.getWidth() - 24.0f, 1.0f);
+            }
             for (auto &l : labels) {
-                if (l.title) {
-                    const float tw = juce::GlyphArrangement::getStringWidth(wide(l.h), l.text) + 18.0f;
-                    goldPrint(bg, l.text, R2(l.at.x - tw * 0.5f, l.at.y - 8.0f, tw, 16.0f), wide(l.h), (juce::uint32)l.at.x);
-                    for (auto &s : sections)
-                        if (s.name == l.text && std::abs(s.area.getCentreX() - l.at.x) < 1.0f) {
-                            juce::ColourGradient ln(GOLD.withAlpha(0.0f), s.area.getX(), 0.0f, GOLD.withAlpha(0.55f), s.area.getCentreX(), 0.0f, false);
-                            ln.addColour(1.0, GOLD.withAlpha(0.0f));
-                            bg.setGradientFill(ln);
-                            bg.fillRect(s.area.getX(), l.at.y, l.at.x - tw * 0.5f - 6.0f - s.area.getX(), 0.8f);
-                            bg.fillRect(l.at.x + tw * 0.5f + 6.0f, l.at.y, s.area.getRight() - (l.at.x + tw * 0.5f + 6.0f), 0.8f);
-                        }
-                } else
-                    goldPrint(bg, l.text, R2(l.at.x - 40.0f, l.at.y - 8.0f, 80.0f, 16.0f), semi(l.h), (juce::uint32)(l.at.x * 3.0f + l.at.y));
+                if (l.title) continue;
+                bg.setColour(TEXT.withAlpha(0.88f));
+                fitText(bg, l.text, R2(l.at.x - 40.0f, l.at.y - 8.0f, 80.0f, 16.0f), font(l.h));
             }
-            for (size_t i = 0; i + 1 < sections.size(); ++i) {
-                const auto &a = sections[i].area, &b = sections[i + 1].area;
-                if (std::abs(a.getY() - b.getY()) > 1.0f) continue;
-                const float x = (a.getRight() + b.getX()) * 0.5f;
-                juce::ColourGradient ln(GOLD.withAlpha(0.0f), 0.0f, a.getY() + 20.0f, GOLD.withAlpha(0.28f), 0.0f, a.getCentreY(), false);
-                ln.addColour(1.0, GOLD.withAlpha(0.0f));
-                bg.setGradientFill(ln);
-                bg.fillRect(x - 0.4f, a.getY() + 20.0f, 0.8f, a.getHeight() - 24.0f);
-            }
-            /* the maker's tag, bottom right */
             auto tag = juce::ImageCache::getFromMemory(BinaryData::swtdr34mztag_png, BinaryData::swtdr34mztag_pngSize);
             if (tag.isValid()) {
-                const float th = 16.0f, tw = th * (float)tag.getWidth() / (float)tag.getHeight();
-                bg.setOpacity(0.85f);
-                bg.drawImage(tag, R2((float)W - 30.0f - tw, (float)H - 24.0f, tw, th), juce::RectanglePlacement::centred);
+                const float th = 15.0f, tw = th * (float)tag.getWidth() / (float)tag.getHeight();
+                bg.setOpacity(0.6f);
+                bg.drawImage(tag, R2((float)W - 30.0f - tw, (float)H - 28.0f, tw, th), juce::RectanglePlacement::centred);
                 bg.setOpacity(1.0f);
             }
         }

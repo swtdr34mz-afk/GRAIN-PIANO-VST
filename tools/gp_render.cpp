@@ -4,7 +4,6 @@
  *   gp_render out.png [preset] [scale] [lit]       lit 1: a chord played, the cloud alive
  *   gp_render out.wav [preset] [seconds]           a phrase played: four chords */
 #include "../src/PluginEditor.h"
-#include "../src/KnobArt.h"
 #include <iostream>
 
 static void playChord(GpProcessor &p, std::initializer_list<int> notes, int blocks, bool off)
@@ -62,7 +61,7 @@ int main(int argc, char **argv)
     }
     for (int pass = 0; pass < 3; ++pass) {
         panel.createComponentSnapshot(panel.getLocalBounds(), true, scale);
-        gp_ui::waitForKnobPictures();
+        juce::Thread::sleep(1);
     }
     auto img = panel.createComponentSnapshot(panel.getLocalBounds(), true, scale);
     juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile(out);

@@ -3,7 +3,6 @@
 /* GRAIN PIANO's tests, without a DAW: every preset sounds (finite, never above -3 dBFS), a long RELEASE really rings,
  * two instances share nothing, the scales and the split, the project's state, the LOOP, the idle rest, the window. */
 #include "../src/PluginEditor.h"
-#include "../src/KnobArt.h"
 #include "../src/WindowSize.h"
 #include <iostream>
 #include <cmath>

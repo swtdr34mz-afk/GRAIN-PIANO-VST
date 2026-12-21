@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 swtdr34mz */
-/* GRAIN PIANO's panel: a grand piano's black lacquer with its gold, the glossy black knobs; in the middle, behind glass,
+/* GRAIN PIANO's panel: the SWTD look (as D4WN): night, plain dark panels, the segment ring knobs, one light (cyan); in the middle, behind glass,
  * the cloud: the sample's outline and every grain as a mote of warm light, drifting up as it fades. Over it the two
  * macros of the preset, under it the preset, MEMORY and the LOOP; then the FM-1's pages as sections, three rows.
- * Drawn at 1280 x 860, scaled to the window. */
+ * Drawn at 1280 x 880, scaled to the window. */
 #pragma once
 #include "PluginProcessor.h"
 #include "SectionZoom.h"
@@ -106,7 +106,7 @@ public:
     void refresh() { timerCallback(); }
     void showPresetMenu();
     GpProcessor &proc;
-    static constexpr int W = 1280, H = 860;
+    static constexpr int W = 1280, H = 880;
     std::vector<Knob *> knobs;
     std::vector<CapButton *> buttons;
     Cloud cloud;
