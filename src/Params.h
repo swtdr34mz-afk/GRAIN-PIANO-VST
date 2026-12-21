@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 swtdr34mz */
+/* GRAIN PIANO's parameters for the host: the FM-1's knobs (gp::K_*, but BPM: one tempo for all), then the instrument's
+ * own (scale, split, the loop, MEMORY, volume). A knob holds 0..100, a list its entry. */
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "GpModel.h"
+
+namespace gpx {
+
+enum {
+    X_SCALE = gp::NK, X_ROOT, X_KEYS, X_SOCT, X_SPOINT, X_SLSC, X_LEN, X_QUANT, X_CLICK, X_TEMPO, X_MEMORY, X_VOLUME,
+    NPARAM
+};
+
+inline bool exists(int p) { return p != gp::K_BPM; }   /* (the per-preset BPM of the FM-1 is the one TEMPO here) */
+int listCount(int p);                                  /* 0: a value */
+inline bool isList(int p) { return listCount(p) > 0; }
+int minOf(int p);
+int maxOf(int p);
+int defaultOf(int p);
+juce::String paramId(int p);
+juce::String paramName(int p);
+juce::String valueText(int p, int v, int preset = -1);   /* as the panel shows it (a macro: its name with the preset) */
+
+juce::AudioProcessorValueTreeState::ParameterLayout layout();
+
+} // namespace gpx

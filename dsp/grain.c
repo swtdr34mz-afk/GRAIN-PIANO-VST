@@ -1,0 +1,1237 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 swtdr34mz */
+/* GRAIN PIANO's sound engine. See grain.h. Single precision only, no double, no libc.
+ * The render works in chunks of 32 frames: envelopes, the LFO, the filters' coefficients and the grains' births are
+ * updated per chunk, the voices, grains and effects per sample.
+ *
+ * The samples (tools/make_piano.py, the same res/piano.bin as CHORD RUN's: its sampler is the model of the dry voice)
+ * are 4-bit IMA ADPCM, read in place from the flash. ADPCM is decoded from its start only, so a grain that starts in
+ * the middle of a sample needs the decoder's state there: g_samples decodes every sample once and keeps the state
+ * every 256 samples (a checkpoint: 4 bytes), with the sample's loudness there (a grain from the quiet tail is lifted,
+ * so FREEZE and POSITION work the whole length). A grain then starts at the checkpoint below and decodes forward. */
+#include "grain.h"
+#include "fastmath.h"
+#include "plat.h"
+
+#define SR G_SR
+#define CHUNK 32u
+#define CK_SH 8u                        /* a checkpoint every 256 samples */
+#define CK_MAX 2560u                    /* the nine notes (25 s at 22,050 Hz) take about 2,130 */
+#define MS_MAX 512u                     /* blocks in one note at most (the longest: 3.4 s, 293) */
+#define RV_MAXL 4600u                   /* the reverb's lines at their longest (room size 1) */
+#define DL_N 18000u                     /* the ping-pong delay, per side: 0.41 s (MEMORY took the rest) */
+#define DL_L 12000u                     /* its left time (0.27 s) and right (0.4 s) */
+#define DL_R 17640u
+#define MEM_N 48000u                    /* MEMORY: the last 2.2 s played, at 22,050 Hz, 8 bits (mu-law) */
+#define G_NM 6                          /* MEMORY's grains at once */
+
+static void zero(void *d, uint32_t n) { uint8_t *p = (uint8_t *)d; while (n--) *p++ = 0; }
+static void copy(void *d, const void *s, uint32_t n)
+{
+    uint8_t *p = (uint8_t *)d;
+    const uint8_t *q = (const uint8_t *)s;
+    while (n--) *p++ = *q++;
+}
+
+/* ------------------------------------------------------------------ big buffers (the pool on the device) --- */
+static uint32_t ck[CK_MAX] PLAT_POOL;   /* the decoder's state: predictor (low 16 bits), step index (bits 16..23) */
+static uint16_t ck_gain[CK_MAX] PLAT_POOL;   /* a grain's lift there, Q8 (256 = as it is) */
+static uint8_t smp_env[CK_MAX];         /* each block's loudness, 0..255 of the note's loudest (the screen's outline) */
+static float rv_line[4][RV_MAXL] PLAT_POOL;
+static int16_t dl_buf[2][DL_N] PLAT_POOL;
+#define RB_N 4096u                      /* a backwards grain's buffer: 186 ms of the sample */
+static int16_t rbuf[G_NREV][RB_N] PLAT_POOL;
+static int8_t mem_buf[MEM_N] PLAT_POOL;
+/* -1..1 into 8 bits: mu-law (mu 255), rounded: about 37 dB clean from loud down to -30 dB (the square-law before:
+ * 27 dB at -20 dB, a hiss and crunch on the cloud's quiet grains) */
+static float mem_tab[256];              /* the decoder: code + 128 -> the sample */
+static uint8_t mem_sq[128];             /* a code's loudness as the square-law's code was (the blocks' loudness) */
+static int8_t mem_enc(float x)
+{
+    float a = fm_clampf(fm_fabsf(x), 0.0f, 1.0f);
+    int32_t q = (int32_t)(fm_log2f(1.0f + 255.0f * a) * (127.0f / 8.0f) + 0.5f);
+    if (q > 127) q = 127;
+    return (int8_t)(x < 0.0f ? -q : q);
+}
+#define mem_dec(q) mem_tab[(uint8_t)((int32_t)(q) + 128)]
+static void mem_tab_init(void)
+{
+    int32_t i;
+    for (i = -128; i < 128; i++) {
+        int32_t q = i < -127 ? -127 : i;
+        float a = (fm_exp2f((float)(q < 0 ? -q : q) * (8.0f / 127.0f)) - 1.0f) * (1.0f / 255.0f);
+        mem_tab[i + 128] = q < 0 ? -a : a;
+        if (i >= 0) mem_sq[i] = (uint8_t)(fm_sqrtf(a) * 127.0f);
+    }
+}
+/* down to 22,050 Hz: a half-band of 15 taps first (stop band -32 dB), so the highs do not fold into the memory */
+static float mem_h[16];
+static uint32_t mem_hw;
+static inline float mem_half_band(void)
+{
+    uint32_t w = mem_hw;
+    return 0.5f * mem_h[(w - 8u) & 15u] + 0.313926f * (mem_h[(w - 7u) & 15u] + mem_h[(w - 9u) & 15u])
+           - 0.093404f * (mem_h[(w - 5u) & 15u] + mem_h[(w - 11u) & 15u])
+           + 0.044110f * (mem_h[(w - 3u) & 15u] + mem_h[(w - 13u) & 15u])
+           - 0.026488f * (mem_h[(w - 1u) & 15u] + mem_h[(w - 15u) & 15u]);
+}
+#define MEM_BLK 256u                    /* MEMORY's loudness, a block of 256 samples each: where its grains may start */
+static uint8_t mem_loud[MEM_N / MEM_BLK + 1u];
+
+/* ------------------------------------------------------------------ the samples --- */
+typedef struct { uint8_t root, sidx, lidx, pad; int16_t spred, lpred; uint32_t off, len, loop; } smp_ent_t;
+static const uint8_t *smp_data;
+static smp_ent_t smp_e[16];
+static uint16_t ck_off[16];
+static int smp_n;
+static float smp_ratio;                 /* the samples' rate / SR */
+
+static const int16_t IMA_STEP[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55,
+    60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598,
+    658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428,
+    4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
+    27086, 29794, 32767};
+static const int8_t IMA_INDEX[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+
+typedef struct {                        /* a decoder on one sample */
+    const uint8_t *d;
+    uint32_t pos, len, loop;
+    int32_t pred, idx, lpred, lidx;
+} dec_t;
+
+/* the next sample; at the sample's end it goes on from the loop's start (the state there is in the table) */
+static inline int32_t dec_next(dec_t *s)
+{
+    uint32_t nib = (uint32_t)(s->d[s->pos >> 1] >> ((s->pos & 1u) << 2)) & 15u;
+    int32_t step = IMA_STEP[s->idx], vp = step >> 3, out;
+    if (nib & 4u) vp += step;
+    if (nib & 2u) vp += step >> 1;
+    if (nib & 1u) vp += step >> 2;
+    s->pred += (nib & 8u) ? -vp : vp;
+    if (s->pred > 32767) s->pred = 32767; else if (s->pred < -32768) s->pred = -32768;
+    s->idx += IMA_INDEX[nib & 7u];
+    if (s->idx < 0) s->idx = 0; else if (s->idx > 88) s->idx = 88;
+    out = s->pred;
+    if (++s->pos >= s->len) { s->pos = s->loop; s->pred = s->lpred; s->idx = s->lidx; }
+    return out;
+}
+
+static void dec_start(dec_t *s, int e)
+{
+    const smp_ent_t *x = &smp_e[e];
+    s->d = smp_data + x->off; s->len = x->len; s->loop = x->loop;
+    s->pos = 0; s->pred = x->spred; s->idx = x->sidx; s->lpred = x->lpred; s->lidx = x->lidx;
+}
+
+/* the decoder at sample p of note e: from the checkpoint below, forward */
+static void dec_seek(dec_t *s, int e, uint32_t p)
+{
+    uint32_t st;
+    dec_start(s, e);
+    if (p >= s->len) p = s->len - 1u;
+    st = ck[ck_off[e] + (p >> CK_SH)];
+    s->pos = p & ~((1u << CK_SH) - 1u);
+    s->pred = (int16_t)(st & 0xFFFFu);
+    s->idx = (int32_t)((st >> 16) & 0xFFu);
+    while (s->pos < p) (void)dec_next(s);
+}
+
+int g_samples(const uint8_t *p, uint32_t len)
+{
+    uint32_t n, i, magic, rate, total = 0;
+    smp_data = 0; smp_n = 0;
+    if (!p || len < 16u) return 0;
+    copy(&magic, p, 4); copy(&n, p + 4, 4); copy(&rate, p + 8, 4);
+    if (magic != 0x314F4E50u || n == 0u || n > 16u || len < 16u + n * 20u || rate < 8000u || rate > 48000u) return 0;
+    for (i = 0; i < n; i++) {
+        smp_ent_t e;
+        copy(&e, p + 16u + i * 20u, 20u);
+        if (e.off > len || e.len < 1024u || e.loop >= e.len || e.off + (e.len + 1u) / 2u > len || e.sidx > 88u ||
+            e.lidx > 88u)
+            return 0;
+        smp_e[i] = e;
+        ck_off[i] = (uint16_t)total;
+        total += (e.len + (1u << CK_SH) - 1u) >> CK_SH;
+        if (total > CK_MAX) return 0;
+    }
+    smp_data = p;
+    smp_n = (int)n;
+    /* every note decoded once: the checkpoints, and each block's loudness (RMS over 1024 samples around it) */
+    for (i = 0; i < n; i++) {
+        static float ms[MS_MAX], rr[MS_MAX];   /* each block's mean square, then its RMS around it */
+        dec_t d;
+        uint32_t k, j, len = smp_e[i].len, nb = (len + (1u << CK_SH) - 1u) >> CK_SH;
+        float top = 0.0f;
+        if (nb > MS_MAX) return 0;
+        dec_start(&d, (int)i);
+        for (j = 0; j < len; j++) {     /* straight through (the decoder only wraps after the last sample) */
+            float x;
+            if (!(j & ((1u << CK_SH) - 1u))) {
+                ck[ck_off[i] + (j >> CK_SH)] = ((uint32_t)(uint16_t)(int16_t)d.pred) | ((uint32_t)d.idx << 16);
+                ms[j >> CK_SH] = 0.0f;
+            }
+            x = (float)dec_next(&d) * (1.0f / 32768.0f);
+            ms[j >> CK_SH] += x * x * (1.0f / (float)(1u << CK_SH));
+        }
+        for (k = 0; k < nb; k++) {
+            float a = 0.0f;
+            int32_t q, c = 0;
+            for (q = (int32_t)k - 1; q <= (int32_t)k + 2; q++)
+                if (q >= 0 && q < (int32_t)nb) { a += ms[q]; c++; }
+            rr[k] = fm_sqrtf(a / (float)c);
+            if (rr[k] > top) top = rr[k];
+        }
+        for (k = 0; k < nb; k++)        /* the outline the screen draws */
+            smp_env[ck_off[i] + k] = (uint8_t)(top > 0.0f ? fm_minf(255.0f, rr[k] / top * 255.0f) : 0.0f);
+        for (k = 0; k < nb; k++) {      /* a grain from a quiet part is lifted most of the way, never more than 18 dB */
+            float g = rr[k] > 1e-6f ? top / rr[k] : 12.0f;
+            g = fm_powf(fm_clampf(g, 1.0f, 12.0f), 0.8f);
+            ck_gain[ck_off[i] + k] = (uint16_t)(g * 256.0f);
+        }
+    }
+    smp_ratio = (float)rate / SR;
+    return 1;
+}
+
+static int smp_nearest(float m)
+{
+    int i, best = 0;
+    float bd = 1e9f;
+    for (i = 0; i < smp_n; i++) {
+        float d = fm_fabsf(m - (float)smp_e[i].root);
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+/* ------------------------------------------------------------------ the command queue (main loop -> render) --- */
+enum { CMD_ON, CMD_OFF, CMD_ALLOFF, CMD_PANIC, CMD_PRESS, CMD_TEMPO, CMD_MEM, CMD_SEQ, CMD_SEQCFG, CMD_KNOB };
+typedef struct { uint8_t t; uint16_t note; float pitch, vel; } cmd_t;
+#define QN 64u
+static cmd_t cq[QN];
+static volatile uint32_t cq_head, cq_tail;
+static gparams_t pbuf[2];
+static volatile uint32_t pcur;
+
+static void push(uint8_t t, int note, float pitch, float vel)
+{
+    uint32_t h = cq_head, nh = (h + 1u) % QN;
+    if (nh == cq_tail) return;          /* full (the render is not running): dropped */
+    cq[h].t = t; cq[h].note = (uint16_t)note; cq[h].pitch = pitch; cq[h].vel = vel;
+    GP_BARRIER();
+    cq_head = nh;
+}
+void g_note_on(int id, float pitch, float vel) { push(CMD_ON, id, fm_clampf(pitch, 12.0f, 120.0f), vel); }
+void g_note_off(int id) { push(CMD_OFF, id, 0.0f, 0.0f); }
+void g_all_off(void) { push(CMD_ALLOFF, 0, 0.0f, 0.0f); }
+void g_press(int id, float p) { push(CMD_PRESS, id, 0.0f, p); }
+void g_tempo(float bpm) { push(CMD_TEMPO, 0, bpm, 0.0f); }
+void g_memory(int on) { push(CMD_MEM, on != 0, 0.0f, 0.0f); }
+void g_seq(int op) { push(CMD_SEQ, op, 0.0f, 0.0f); }
+void g_seq_cfg(int bars, int quant, int click) { push(CMD_SEQCFG, bars, (float)quant, (float)click); }
+void g_seq_knob(int k, int v) { push(CMD_KNOB, k, 0.0f, (float)v); }
+void g_panic(void) { push(CMD_PANIC, 0, 0.0f, 0.0f); }
+void g_params(const gparams_t *p)       /* into the buffer the render does not read, then swapped */
+{
+    uint32_t nx = pcur ^ 1u;
+    pbuf[nx] = *p;
+    GP_BARRIER();
+    pcur = nx;
+}
+
+/* ------------------------------------------------------------------ state (render side) --- */
+typedef struct {
+    uint8_t on, held, e, dry_on, ng;
+    uint8_t kill, pheld;                /* taken for another note: it fades out in ~3 ms first (no click), then pnote */
+    uint16_t note, pnote;               /* the note's id, the next one's */
+    float m, pm, pvel, kf;              /* the pitch (MIDI, fractions too), the next note's pitch and velocity; the fade */
+    float press, ptarget, sw;           /* the key's pressure (gliding to ptarget), SWELL's gain from it this chunk */
+    float vel, amp, pan, rate;          /* rate: the step through its sample for its pitch (per chunk, with the wobble) */
+    dec_t dry;
+    float d0, d1, dfrac, dg, dgt;           /* the dry voice: two decoded samples, where between, its own fade (loop passes) */
+    float denv, aenv, genv;             /* the damper (1 until released), the attack, the grains' envelope */
+    float vlp, va;                      /* the velocity's brightness on the dry voice: its low-pass and coefficient */
+    float scan;                         /* how far the grains' position has moved since the note began (samples) */
+    float gnext;                        /* samples to the next grain */
+    uint32_t age;
+} voice_t;
+
+typedef struct {
+    uint8_t on, v;
+    dec_t d;
+    uint8_t rev, rb;                    /* played backwards, out of buffer rb (decoded into it at its birth) */
+    float rpos;                         /* where in that buffer */
+    float s0, s1, frac, rmul, step, ph, inc, amp, pl, pr, gl, gr;   /* gl, gr: its gain this chunk, each side */
+} grain_t;
+
+static struct {
+    gparams_t p;
+    voice_t v[G_NV];
+    grain_t g[G_NG];
+    uint32_t rng, age;
+    float lfo_ph, wob1, wob2;
+    float tlpl, tlpr, ta;               /* the tone filter */
+    float level;
+    uint32_t dl_w, rv_w;
+    float dl_lpl, dl_lpr;
+    float rv_d[4], rv_g[4], rv_lp[4], rv_mph;
+    float rv_hpl, rv_hpr;
+    float gain_s;
+    uint32_t glimit, gcalm;             /* grains allowed now (g_shed lowers it, a calm second raises it again) */
+    uint32_t rb_busy;                   /* the backwards buffers in use (bits) */
+    uint8_t rev_born;                   /* a backwards grain born this chunk (one a chunk: its decoding takes time) */
+    float act;                          /* how much is being played, 0..1, smoothed (the texture's REACT) */
+    /* the textures */
+    float tx_lp[4], tx_vl[2], tx_hp[2], tx_svl[2], tx_svb[2], tx_ph, tx_ph2, tx_walk, tx_gust, tx_env[2];
+    float dr_y1[4], dr_y2[4], dr_a1[4], dr_a2[4], dr_pl[4], dr_pr[4];   /* rain drops: four resonators */
+    uint8_t dr_next;
+    /* PULSE, the pressure's vibrato */
+    float ext_bpm, pul_left, pump, vib_ph;
+    uint32_t pul_n;
+    /* MEMORY */
+    uint32_t mem_w, mem_fill;           /* where it writes, how much it holds */
+    float mem_acc, mem_g, mem_gt, mem_pos, mem_next;
+    uint8_t mem_odd, mem_frozen, mem_on;
+    struct { uint8_t on; float pos, step, ph, inc, pl, pr, gl, gr; } mg[G_NM];
+} E;
+static const float RV_BASE[4] = {1559.0f, 1907.0f, 2341.0f, 2789.0f};
+
+/* for the screen */
+static volatile uint8_t disp_pos[G_NG], disp_lvl[G_NG], disp_v[G_NG], disp_n;
+
+static inline float rnd(void)           /* -1 .. 1 */
+{
+    E.rng ^= E.rng << 13; E.rng ^= E.rng >> 17; E.rng ^= E.rng << 5;
+    return (float)(int32_t)E.rng * (1.0f / 2147483648.0f);
+}
+static inline float rndu(void) { return 0.5f + 0.5f * rnd(); }
+static inline float chunk_coef(float secs) { return fm_expf(-(float)CHUNK / (fm_maxf(secs, 0.001f) * SR)); }
+static inline float exp_range(float x, float lo, float hi) { return lo * fm_powf(hi / lo, x); }
+
+void g_init(void)
+{
+    gparams_t d;
+    zero(&E, sizeof E);
+    zero(mem_h, sizeof mem_h);
+    mem_hw = 0;
+    mem_tab_init();
+    zero(rv_line, sizeof rv_line);
+    zero(dl_buf, sizeof dl_buf);
+    zero(&d, sizeof d);
+    d.tone = 0.7f; d.dyn = 0.6f; d.mix = 0.3f; d.size = 0.5f; d.dens = 0.3f; d.pos = 0.2f; d.rel = 0.4f; d.pedal = 0.4f;
+    d.lrate = 0.3f; d.rsize = 0.5f; d.rmix = 0.3f;
+    pbuf[0] = pbuf[1] = d;
+    E.p = d;
+    E.rng = 0x2545F491u;
+    E.ta = 0.9f;
+    E.glimit = G_NG;
+}
+
+void g_shed(void)
+{
+    if (E.glimit > 10u) E.glimit -= 2u;
+    E.gcalm = 0;
+}
+
+/* ------------------------------------------------------------------ notes --- */
+static void voice_strike(voice_t *v, int note, float m, float vel)
+{
+    const gparams_t *p = &E.p;
+    float bright;
+    v->note = (uint16_t)note; v->m = m; v->vel = vel; v->held = 1; v->on = 1; v->age = ++E.age;
+    v->e = (uint8_t)smp_nearest(m);
+    /* velocity: louder and brighter, as much as DYNAMICS says */
+    v->amp = (1.0f - p->dyn) * 0.75f + p->dyn * (0.15f + 0.85f * vel * vel);
+    bright = 1.0f - p->dyn * (1.0f - vel);
+    v->va = 1.0f - fm_expf(-6.2831853f * exp_range(bright, 900.0f, 20000.0f) / SR);
+    v->pan = fm_clampf((m - 66.0f) * (1.0f / 40.0f), -0.6f, 0.6f);
+    dec_start(&v->dry, v->e);
+    v->d0 = 0.0f; v->d1 = (float)dec_next(&v->dry); v->dfrac = 0.0f; v->dg = v->dgt = 1.0f; v->dry_on = 1;
+    v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kill = 0;
+    v->press = v->ptarget = 0.0f; v->sw = 1.0f;
+    v->scan = 0.0f;
+    v->gnext = 0.0f;
+}
+
+/* a sounding voice taken for a note: it fades out first, and the note starts when it is silent (voice_tick) */
+static void voice_take(voice_t *v, int note, float m, float vel)
+{
+    v->kill = 1; v->pnote = (uint16_t)note; v->pm = m; v->pvel = vel; v->pheld = 1;
+}
+
+static void note_on(int note, float m, float vel)
+{
+    int i, best = -1;
+    uint32_t oldest = 0xFFFFFFFFu;
+    if (!smp_n) return;
+    for (i = 0; i < G_NV; i++)          /* the same note: struck again (or about to be) */
+        if (E.v[i].on && ((E.v[i].kill && E.v[i].pnote == note) || (!E.v[i].kill && E.v[i].note == note))) {
+            voice_take(&E.v[i], note, m, vel);
+            return;
+        }
+    for (i = 0; i < G_NV; i++)
+        if (!E.v[i].on) { E.v[i].aenv = 0.0f; E.v[i].ng = 0; voice_strike(&E.v[i], note, m, vel); return; }
+    for (i = 0; i < G_NV; i++)          /* none free: the oldest released one, else the oldest */
+        if (!E.v[i].kill && !E.v[i].held && E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
+    if (best < 0)
+        for (i = 0; i < G_NV; i++)
+            if (!E.v[i].kill && E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
+    if (best < 0) best = 0;
+    voice_take(&E.v[best], note, m, vel);
+}
+
+/* per chunk: a voice fading out for another note; silent, its grains go and the note begins */
+static void voice_tick(voice_t *v)
+{
+    int i;
+    if (!v->kill) return;
+    v->kf *= 0.35f;
+    if (v->kf > 0.01f) return;
+    for (i = 0; i < G_NG; i++)
+        if (E.g[i].on && &E.v[E.g[i].v] == v) grain_off(&E.g[i]);
+    v->ng = 0;
+    v->aenv = 0.0f;
+    voice_strike(v, v->pnote, v->pm, v->pvel);
+    v->held = v->pheld;
+}
+
+static void note_off(int id)
+{
+    int i;
+    for (i = 0; i < G_NV; i++) {
+        if (E.v[i].on && E.v[i].kill && E.v[i].pnote == id) E.v[i].pheld = 0;
+        else if (E.v[i].on && E.v[i].note == id) E.v[i].held = 0;
+    }
+}
+
+/* ------------------------------------------------------------------ the sequencer --- */
+/* Notes and knob moves, each at its place in the loop (ticks: 96 a beat), played back live through the engine, so the
+ * sound can be changed while it plays. Recording stamps what comes in at the loop's place (to the grid, with
+ * QUANTIZE: a note keeps its length); a recorded event does not sound again in the pass it was played. A knob moved
+ * while recording replaces that knob's moves of before. Played-back notes are ids | 0x8000, apart from the keys'. */
+#define SEQ_PPQ 96u
+#define SEQ_MAXEV 1536u
+#define SEQ_KQ 64u
+enum { EV_ON, EV_OFF, EV_KNOB };
+typedef struct { uint32_t t; uint16_t id; uint8_t type, k, v, pad; int16_t skip; float pitch; } sev_t;   /* skip: the pass it is
+                                         * not played in (it was heard live; -1 none) */
+static sev_t sev[SEQ_MAXEV];
+static struct {
+    uint32_t n, len, quant, fired;
+    int16_t npass;                      /* the passes round the loop (for skip) */
+    float pos, count, abs;
+    uint8_t play, rec, click;
+    uint32_t touched[2];                /* knobs moved in this recording (their old moves gone) */
+    struct { uint16_t id; uint8_t on; int32_t off; } open[16];   /* recorded notes waiting for their release */
+    float ck_env, ck_ph, ck_inc;        /* the click */
+    uint8_t kq_k[SEQ_KQ], kq_v[SEQ_KQ];
+    volatile uint32_t kq_h, kq_t;
+} S = {};                                /* (the plugin: the length and the click come with the first g_seq_cfg) */
+
+/* an event at t (ticks from the loop's start, may be past its end). Heard live as it was played: it is not played
+ * again until the loop comes round, so when t is still ahead in this pass (a note moved forward to the grid), or at
+ * the next pass's start, that pass skips it */
+static sev_t *seq_add(uint32_t t, int type, int id, float pitch, int v, int k)
+{
+    sev_t *e;
+    uint32_t now = (uint32_t)S.pos;
+    if (S.n >= SEQ_MAXEV) return 0;     /* (full: no more) */
+    e = &sev[S.n++];
+    e->type = (uint8_t)type; e->id = (uint16_t)id; e->pitch = pitch; e->v = (uint8_t)v; e->k = (uint8_t)k;
+    e->skip = -1;
+    if (t >= S.len) { t -= S.len; e->skip = (int16_t)(S.npass + 1); }   /* (into the next pass) */
+    else if (t > now) e->skip = S.npass;   /* (later in this one) */
+    e->t = t;
+    return e;
+}
+static uint32_t seq_now(void) { return (uint32_t)S.pos % S.len; }
+
+static void seq_rec_on(int id, float pitch, float vel)
+{
+    uint32_t t, tq;
+    int i, slot = -1;
+    sev_t *e;
+    if (id & 0x8000) return;
+    if (S.rec == 1 && S.count <= (float)SEQ_PPQ) {   /* in the count-in's last beat: a note a little early is the
+                                                        * loop's first, on its first beat (its length kept) */
+        for (i = 0; i < 16; i++) if (!S.open[i].on) { slot = i; break; }
+        if (slot >= 0) { S.open[slot].on = 1; S.open[slot].id = (uint16_t)id; S.open[slot].off = (int32_t)S.count; }
+        e = seq_add(0, EV_ON, id, pitch, (int)(vel * 127.0f + 0.5f), 0);
+        if (e) e->skip = (int16_t)(S.npass + 1);   /* (heard now: not again as the loop begins) */
+        return;
+    }
+    if (S.rec != 2) return;
+    t = seq_now(); tq = t;
+    if (S.quant) tq = ((t + S.quant / 2u) / S.quant) * S.quant;   /* (may be the loop's end: the next start) */
+    for (i = 0; i < 16; i++) if (!S.open[i].on) { slot = i; break; }
+    if (slot >= 0) { S.open[slot].on = 1; S.open[slot].id = (uint16_t)id; S.open[slot].off = (int32_t)tq - (int32_t)t; }
+    seq_add(tq, EV_ON, id, pitch, (int)(vel * 127.0f + 0.5f), 0);
+}
+static void seq_rec_off(int id)
+{
+    int i;
+    if (S.rec == 0 || (id & 0x8000)) return;
+    for (i = 0; i < 16; i++)
+        if (S.open[i].on && S.open[i].id == id) {
+            int32_t t = (int32_t)seq_now() + S.open[i].off;
+            if (S.rec == 1) {           /* let go still in the count-in: a short note on the first beat */
+                t = S.open[i].off - (int32_t)S.count;
+                if (t < 1) t = 1;
+            }
+            while (t < 0) t += (int32_t)S.len;
+            seq_add((uint32_t)t, EV_OFF, id, 0.0f, 0, 0);
+            S.open[i].on = 0;
+        }
+}
+static void seq_close(void)             /* recording ends: the notes still down are let go here */
+{
+    int i;
+    for (i = 0; i < 16; i++)
+        if (S.open[i].on) {
+            int32_t t = (int32_t)seq_now() + S.open[i].off;
+            while (t < 0) t += (int32_t)S.len;
+            seq_add((uint32_t)t, EV_OFF, S.open[i].id, 0.0f, 0, 0);
+            S.open[i].on = 0;
+        }
+}
+static void seq_rec_knob(int k, int v)
+{
+    uint32_t i, j;
+    if (S.rec != 2 || k < 0 || k > 63) return;
+    if (!(S.touched[k >> 5] >> (k & 31) & 1u)) {   /* the first move of it in this recording: its old moves go */
+        S.touched[k >> 5] |= 1u << (k & 31);
+        for (i = j = 0; i < S.n; i++)
+            if (!(sev[i].type == EV_KNOB && sev[i].k == k)) sev[j++] = sev[i];
+        S.n = j;
+    }
+    seq_add(seq_now(), EV_KNOB, 0, 0.0f, v, k);
+}
+static void seq_release_all(void)       /* the loop's notes let go */
+{
+    int i;
+    for (i = 0; i < G_NV; i++) {
+        if (E.v[i].on && (E.v[i].note & 0x8000u)) E.v[i].held = 0;
+        if (E.v[i].on && E.v[i].kill && (E.v[i].pnote & 0x8000u)) E.v[i].pheld = 0;
+    }
+}
+static void seq_op(int op)
+{
+    switch (op) {
+    case SEQ_PLAY: S.play = 1; S.rec = 0; S.pos = 0.0f; S.abs = 0.0f; S.npass++; break;
+    case SEQ_STOP:
+        if (S.rec == 2) seq_close();
+        S.play = 0; S.rec = 0;
+        seq_release_all();
+        break;
+    case SEQ_REC_ON:
+        S.touched[0] = S.touched[1] = 0;
+        if (!S.play) { S.play = 1; S.rec = 1; S.count = 4.0f * SEQ_PPQ; S.pos = 0.0f; S.abs = 0.0f; }   /* a bar first */
+        else S.rec = 2;
+        break;
+    case SEQ_REC_OFF: if (S.rec == 2) seq_close(); S.rec = 0; break;
+    case SEQ_CLEAR: S.n = 0; seq_release_all(); { int i; for (i = 0; i < 16; i++) S.open[i].on = 0; } break;
+    default: break;
+    }
+}
+static void seq_cfg(int bars, int quant, int click)
+{
+    S.len = (uint32_t)(bars < 1 ? 1 : bars > 16 ? 16 : bars) * 4u * SEQ_PPQ;
+    S.quant = (uint32_t)(quant < 0 ? 0 : quant);
+    S.click = (uint8_t)click;
+    while (S.pos >= (float)S.len) S.pos -= (float)S.len;
+}
+static void seq_fire(float a, float b)  /* the events in [a, b) */
+{
+    uint32_t i;
+    for (i = 0; i < S.n; i++) {
+        sev_t *e = &sev[i];
+        float t = (float)e->t;
+        if (t < a || t >= b || e->t >= S.len) continue;
+        if (e->skip == S.npass) { e->skip = -1; continue; }   /* (it was heard live, as played) */
+        e->skip = -1;
+        if (e->type == EV_ON) { note_on(e->id | 0x8000, e->pitch, (float)e->v * (1.0f / 127.0f)); S.fired++; }
+        else if (e->type == EV_OFF) note_off(e->id | 0x8000);
+        else {
+            uint32_t h = S.kq_h, nh = (h + 1u) % SEQ_KQ;
+            if (nh != S.kq_t) { S.kq_k[h] = e->k; S.kq_v[h] = e->v; S.kq_h = nh; }
+        }
+    }
+}
+static void seq_click(int accent)
+{
+    S.ck_env = accent ? 0.32f : 0.2f;
+    S.ck_inc = (accent ? 1760.0f : 1320.0f) / SR;
+    S.ck_ph = 0.0f;
+}
+/* per chunk: the loop moves on; the events, the click and MIDI clock out (24 a beat) on their ticks */
+static void seq_chunk(uint32_t cn, float bpm)
+{
+    float adv, a0, a1;
+    uint32_t q0, q1;
+    if (!S.play) return;
+    adv = (float)cn * bpm * (float)SEQ_PPQ / (60.0f * SR);
+    a0 = S.abs; a1 = a0 + adv; S.abs = a1;
+    q0 = (uint32_t)a0; q1 = (uint32_t)a1;
+    {                                   /* beats: the click (the bar's first, higher) */
+        uint32_t b0 = q0 / SEQ_PPQ, b1 = q1 / SEQ_PPQ;
+        if (a0 == 0.0f || b1 != b0) {
+            uint32_t beat = a0 == 0.0f ? 0u : b1;
+            if (S.click == CLICK_ON || (S.click == CLICK_REC && S.rec)) seq_click(beat % 4u == 0u);
+        }
+    }
+    if (E.ext_bpm <= 20.0f) {           /* MIDI clock out (not while following one) */
+        uint32_t c0 = q0 / (SEQ_PPQ / 24u), c1 = q1 / (SEQ_PPQ / 24u);
+        for (; c0 < c1; c0++) plat_midi_send(0x0Fu | 0xF8u << 8, TO_USB);
+    }
+    if (S.rec == 1) {                   /* the count-in: the loop waits */
+        S.count -= adv;
+        if (S.count > 0.0f) return;
+        S.rec = 2; S.pos = 0.0f; S.npass++;   /* the loop begins: this chunk plays its start (below) */
+    }
+    {
+        float p0 = S.pos, p1 = p0 + adv, len = (float)S.len;
+        if (p1 >= len) { seq_fire(p0, len); p1 -= len; S.npass++; seq_fire(0.0f, p1); }
+        else seq_fire(p0, p1);
+        S.pos = p1;
+    }
+}
+
+int g_seq_knob_out(int *k, int *v)
+{
+    uint32_t t = S.kq_t;
+    if (t == S.kq_h) return 0;
+    *k = S.kq_k[t]; *v = S.kq_v[t];
+    S.kq_t = (t + 1u) % SEQ_KQ;
+    return 1;
+}
+int g_seq_state(int *play, int *rec, float *where, int *bar)
+{
+    *play = S.play; *rec = S.rec;
+    *where = S.rec == 1 ? 0.0f : S.pos / (float)S.len;
+    *bar = (int)(S.pos / (4.0f * SEQ_PPQ));
+    return (int)(S.len / (4u * SEQ_PPQ));
+}
+int g_seq_event(int i, float *where, int *kind, float *pitch)
+{
+    if (i < 0 || (uint32_t)i >= S.n) return 0;
+    *where = (float)sev[i].t / (float)S.len;
+    *kind = sev[i].type == EV_KNOB ? 2 : sev[i].type == EV_OFF ? 1 : 0;
+    *pitch = sev[i].pitch;
+    return 1;
+}
+uint32_t g_seq_fired(void) { return S.fired; }
+
+static void run_commands(void)
+{
+    int i;
+    while (cq_tail != cq_head) {
+        cmd_t c = cq[cq_tail];
+        cq_tail = (cq_tail + 1u) % QN;
+        switch (c.t) {
+        case CMD_ON: note_on(c.note, c.pitch, c.vel); seq_rec_on(c.note, c.pitch, c.vel); break;
+        case CMD_OFF: note_off(c.note); seq_rec_off(c.note); break;
+        case CMD_SEQ: seq_op(c.note); break;
+        case CMD_SEQCFG: seq_cfg(c.note, (int)c.pitch, (int)c.vel); break;
+        case CMD_KNOB: seq_rec_knob(c.note, (int)c.vel); break;
+        case CMD_PRESS:
+            for (i = 0; i < G_NV; i++)
+                if (E.v[i].on && !E.v[i].kill && E.v[i].note == c.note) E.v[i].ptarget = fm_clampf(c.vel, 0.0f, 1.0f);
+            break;
+        case CMD_TEMPO: E.ext_bpm = c.pitch; break;
+        case CMD_MEM:
+            if (c.note && E.mem_fill > 4410u) {   /* (at least 0.2 s played) */
+                uint32_t b, k, base = (E.mem_w + MEM_N - E.mem_fill) % MEM_N, top = 1u;
+                for (b = 0; b * MEM_BLK < E.mem_fill; b++) {   /* each block's loudness, the loudest = 255 */
+                    uint32_t a = 0;
+                    for (k = 0; k < MEM_BLK; k++) {
+                        int32_t x = mem_buf[(base + b * MEM_BLK + k) % MEM_N];
+                        a += mem_sq[x < 0 ? -x : x];
+                    }
+                    a /= MEM_BLK;
+                    mem_loud[b] = (uint8_t)(a > 255u ? 255u : a);
+                    if (mem_loud[b] > top) top = mem_loud[b];
+                }
+                for (k = 0; k < b; k++) mem_loud[k] = (uint8_t)(mem_loud[k] * 255u / top);
+                E.mem_frozen = 1; E.mem_on = 1; E.mem_gt = 1.0f;
+                E.mem_pos = 0.0f; E.mem_next = 0.0f;
+            } else E.mem_gt = 0.0f;
+            break;
+        case CMD_ALLOFF:
+            for (i = 0; i < G_NV; i++) { E.v[i].held = 0; E.v[i].pheld = 0; }
+            break;
+        case CMD_PANIC:
+            for (i = 0; i < G_NV; i++) { E.v[i].on = 0; E.v[i].ng = 0; }
+            for (i = 0; i < G_NG; i++) E.g[i].on = 0;
+            E.rb_busy = 0;
+            E.mem_on = 0; E.mem_frozen = 0; E.mem_g = E.mem_gt = 0.0f;
+            for (i = 0; i < G_NM; i++) E.mg[i].on = 0;
+            zero(rv_line, sizeof rv_line);
+            zero(dl_buf, sizeof dl_buf);
+            break;
+        }
+    }
+}
+
+/* a new grain from voice vi */
+static void spawn(int vi, float lfo, float size_s, float gnorm)
+{
+    const gparams_t *p = &E.p;
+    voice_t *v = &E.v[vi];
+    const smp_ent_t *e = &smp_e[v->e];
+    grain_t *g = 0;
+    float len = (float)e->len, loop = (float)e->loop, at, semis, pan, sp2 = p->spray * p->spray;
+    uint32_t ip, busy = 0;
+    int i;
+    for (i = 0; i < G_NG; i++) {
+        if (E.g[i].on) busy++;
+        else if (!g) g = &E.g[i];
+    }
+    if (busy >= E.glimit) return;       /* (fewer, after g_shed) */
+    if (!g) return;                     /* all busy: this one is skipped */
+    at = p->pos * (len - 1.0f) + v->scan;
+    if (p->ltarget == LFO_POS) at += lfo * p->ldepth * 0.35f * len;
+    if (p->press == PRESS_POSITION) at += v->press * p->pamt * 0.5f * len;
+    at += rnd() * (0.004f + 0.5f * sp2) * len;
+    if (at < 0.0f) at = -at;
+    while (at >= len) at -= (len - loop);   /* past the end: into the loop at the tail */
+    ip = (uint32_t)at;
+    dec_seek(&g->d, v->e, ip);
+    g->s0 = (float)dec_next(&g->d);
+    g->s1 = (float)dec_next(&g->d);
+    g->frac = 0.0f;
+    semis = rnd() * sp2 * 0.6f;         /* scattered in pitch a little; past the middle, octaves and fifths now and then */
+    if (p->spray > 0.55f && rndu() < (p->spray - 0.55f) * 1.4f) {
+        float r = rndu();
+        semis += r < 0.6f ? 12.0f : r < 0.85f ? 7.0f : r < 0.95f ? 19.0f : -12.0f;
+    }
+    if (p->halo != HALO_OFF && p->halo < NHALO && rndu() < p->hamt) {   /* HALO: up into the chord's intervals */
+        static const int8_t IV[NHALO][4] = {{0, 0, 0, 0}, {12, 12, 12, 12}, {7, 7, 7, 7}, {7, 12, 7, 12},
+                                            {4, 7, 12, 16}, {3, 7, 12, 15}, {5, 7, 12, 14}, {4, 7, 11, 14}};
+        semis += (float)IV[p->halo][(E.rng >> 7) & 3u];
+    }
+    g->rmul = fm_exp2f(semis * (1.0f / 12.0f));
+    g->ph = 0.0f;
+    g->inc = 1.0f / (size_s * SR * (1.0f + 0.35f * p->spray * rnd()));
+    g->rev = 0;
+    if (p->rev > 0.0f && !E.rev_born && rndu() < p->rev) {   /* backwards: the stretch it plays, decoded into a buffer */
+        uint32_t b, k, span;
+        float step = v->rate * g->rmul;
+        for (b = 0; b < G_NREV && (E.rb_busy >> b & 1u); b++) {}
+        if (b < G_NREV && step > 0.0f) {
+            span = (uint32_t)(step / g->inc) + 3u;
+            if (span > RB_N) { span = RB_N; g->inc = step / (float)(RB_N - 3u); }   /* (a shorter grain) */
+            dec_seek(&g->d, v->e, ip);
+            for (k = 0; k < span; k++) rbuf[b][k] = (int16_t)dec_next(&g->d);
+            g->rev = 1; g->rb = (uint8_t)b; g->rpos = (float)(span - 2u);
+            E.rb_busy |= 1u << b;
+            E.rev_born = 1;
+        }
+    }
+    pan = fm_clampf(v->pan * 0.6f + rnd() * (0.2f + 0.7f * p->spray) * (0.3f + 1.4f * p->width), -1.0f, 1.0f);
+    g->pl = fm_sqrtf(0.5f * (1.0f - pan));
+    g->pr = fm_sqrtf(0.5f * (1.0f + pan));
+    g->amp = gnorm * (0.75f + 0.25f * rndu()) * (float)ck_gain[ck_off[v->e] + (ip >> CK_SH)] * (1.0f / 256.0f);
+    g->v = (uint8_t)vi;
+    g->on = 1;
+    v->ng++;
+}
+
+static void grain_off(grain_t *g)
+{
+    voice_t *v = &E.v[g->v];
+    g->on = 0;
+    if (g->rev) E.rb_busy &= ~(1u << g->rb);
+    if (v->ng) v->ng--;
+}
+
+static inline float window(float ph)    /* 0 .. 1 .. 0, smooth at both ends */
+{
+    float x = 4.0f * ph * (1.0f - ph);
+    return x * x * (3.0f - 2.0f * x);
+}
+
+static inline float rd_line(const float *b, uint32_t n, uint32_t w, float d)   /* fractional read d behind w */
+{
+    float rp = (float)w - d, fr;
+    int32_t i0, i1;
+    if (rp < 0.0f) rp += (float)n;
+    if (rp < 0.0f) rp = 0.0f;
+    i0 = (int32_t)rp;
+    fr = rp - (float)i0;
+    if (i0 >= (int32_t)n) i0 -= (int32_t)n;
+    i1 = i0 + 1; if (i1 >= (int32_t)n) i1 = 0;
+    return b[i0] + (b[i1] - b[i0]) * fr;
+}
+
+/* ------------------------------------------------------------------ the textures --- */
+/* Sounds beside the piano, made here (no recordings: nothing to license, next to no memory), each with a CHARACTER from
+ * light to heavy: RAIN (a soft hiss and drops: four resonators struck at random), VINYL (crackle and dust), TAPE (hiss
+ * that breathes), WIND (noise through a band-pass that wanders, in gusts), SEA (waves: noise swelling and opening in
+ * slow cycles, each side its own), ROOM (the air of a quiet room). */
+static void texture_chunk(const gparams_t *p, uint32_t cn)
+{
+    float c = p->tchar;
+    E.tx_ph += (float)cn / (SR * (11.0f - 4.0f * c)); if (E.tx_ph >= 1.0f) E.tx_ph -= 1.0f;   /* SEA: a wave */
+    E.tx_ph2 += (float)cn / (SR * (8.3f - 3.0f * c)); if (E.tx_ph2 >= 1.0f) E.tx_ph2 -= 1.0f;
+    E.tx_walk = fm_clampf(E.tx_walk + rnd() * 0.02f, 0.0f, 1.0f);                             /* WIND: where it blows */
+    E.tx_gust += (fm_clampf(0.5f + rnd() * 2.0f, 0.0f, 1.0f) - E.tx_gust) * 0.004f * (1.0f + c);
+}
+
+static void drop_strike(float c)        /* RAIN: a drop, somewhere */
+{
+    int d = E.dr_next++ & 3;
+    float f = 900.0f + 4200.0f * rndu() * rndu(), r = fm_expf(-1.0f / ((0.002f + 0.01f * rndu()) * SR));
+    float a = (0.15f + 0.85f * rndu() * rndu()) * (0.6f + 0.4f * c), pan = rnd() * 0.9f;
+    E.dr_a1[d] = 2.0f * r * fm_cosf(6.2831853f * f / SR);
+    E.dr_a2[d] = -r * r;
+    E.dr_y1[d] += a;
+    E.dr_pl[d] = fm_sqrtf(0.5f * (1.0f - pan));
+    E.dr_pr[d] = fm_sqrtf(0.5f * (1.0f + pan));
+}
+
+static void texture(const gparams_t *p, float *l, float *r)
+{
+    float nl = rnd(), nr = rnd(), c = p->tchar, ol = 0.0f, orr = 0.0f;
+    int k;
+    switch (p->tex) {
+    case TEX_RAIN:
+        E.tx_lp[0] += 0.08f * (nl - E.tx_lp[0]); E.tx_lp[1] += 0.08f * (nr - E.tx_lp[1]);
+        ol = E.tx_lp[0] * (0.35f + 0.4f * c); orr = E.tx_lp[1] * (0.35f + 0.4f * c);
+        if (rndu() < (3.0f + 70.0f * c * c) / SR) drop_strike(c);
+        for (k = 0; k < 4; k++) {
+            float y = E.dr_a1[k] * E.dr_y1[k] + E.dr_a2[k] * E.dr_y2[k];
+            E.dr_y2[k] = E.dr_y1[k]; E.dr_y1[k] = y;
+            ol += y * E.dr_pl[k] * 0.22f; orr += y * E.dr_pr[k] * 0.22f;
+        }
+        break;
+    case TEX_VINYL: {
+        /* a real record is not bright: the crackle is soft pops (a little body, lowpassed), the dust a dull hiss, all
+         * through the stylus' roll-off (two poles, about 3.5 kHz) */
+        float hl, hr;
+        E.tx_hp[0] += 0.02f * (nl - E.tx_hp[0]);
+        hl = hr = (nl - E.tx_hp[0]) * 0.022f;           /* dust */
+        if (rndu() < (8.0f + 220.0f * c * c) / SR) {    /* a crackle: mostly small, now and then a pop */
+            float a = rndu(), sg = rnd() < 0.0f ? -1.0f : 1.0f;
+            a = a * a * a * sg * (rndu() < 0.08f ? 2.2f : 1.0f);
+            E.tx_env[0] = a; E.tx_env[1] = a * (0.5f + 0.5f * rndu());
+        }
+        hl += E.tx_env[0]; hr += E.tx_env[1];
+        E.tx_env[0] *= 0.82f; E.tx_env[1] *= 0.82f;
+        E.tx_lp[2] += 0.38f * (hl - E.tx_lp[2]); E.tx_lp[3] += 0.38f * (hr - E.tx_lp[3]);   /* the roll-off */
+        E.tx_vl[0] += 0.38f * (E.tx_lp[2] - E.tx_vl[0]); E.tx_vl[1] += 0.38f * (E.tx_lp[3] - E.tx_vl[1]);
+        E.tx_lp[0] += 0.0015f * (nl - E.tx_lp[0]);     /* the record's rumble */
+        ol = E.tx_vl[0] * 1.6f + E.tx_lp[0] * 0.5f;
+        orr = E.tx_vl[1] * 1.6f + E.tx_lp[0] * 0.5f;
+        break;
+    }
+    case TEX_TAPE: {
+        float br = 0.85f + 0.15f * fm_sin_turns(E.tx_ph2) + 0.1f * c * fm_sin_turns(E.tx_ph);
+        E.tx_hp[0] += 0.05f * (nl - E.tx_hp[0]); E.tx_hp[1] += 0.05f * (nr - E.tx_hp[1]);
+        E.tx_lp[0] += 0.45f * ((nl - E.tx_hp[0]) - E.tx_lp[0]); E.tx_lp[1] += 0.45f * ((nr - E.tx_hp[1]) - E.tx_lp[1]);
+        ol = E.tx_lp[0] * (0.12f + 0.16f * c) * br; orr = E.tx_lp[1] * (0.12f + 0.16f * c) * br;
+        break;
+    }
+    case TEX_WIND: {
+        float f = 2.0f * fm_sin_pi((220.0f + 900.0f * E.tx_walk + 500.0f * c * E.tx_gust) / SR), q = 0.35f;
+        float g = (0.25f + 0.75f * E.tx_gust) * (0.5f + 0.5f * c) * 1.2f;
+        for (k = 0; k < 2; k++) {
+            float in = k ? nr : nl, hi = in - E.tx_svl[k] - q * E.tx_svb[k];
+            E.tx_svb[k] += f * hi; E.tx_svl[k] += f * E.tx_svb[k];
+        }
+        ol = E.tx_svb[0] * g; orr = E.tx_svb[1] * g;
+        break;
+    }
+    case TEX_SEA: {
+        float wl = fm_sin_turns(E.tx_ph), wr = fm_sin_turns(E.tx_ph2), el = wl * wl, er = wr * wr;
+        float al = 0.01f + 0.12f * el * (0.5f + c), ar = 0.01f + 0.12f * er * (0.5f + c);
+        E.tx_lp[0] += al * (nl - E.tx_lp[0]); E.tx_lp[1] += ar * (nr - E.tx_lp[1]);
+        ol = E.tx_lp[0] * (0.25f + 1.1f * el) * (0.6f + 0.6f * c);
+        orr = E.tx_lp[1] * (0.25f + 1.1f * er) * (0.6f + 0.6f * c);
+        break;
+    }
+    case TEX_ROOM:
+        E.tx_lp[0] += (0.04f + 0.12f * c) * (nl - E.tx_lp[0]); E.tx_lp[1] += (0.04f + 0.12f * c) * (nr - E.tx_lp[1]);
+        E.tx_lp[2] += 0.004f * (nl - E.tx_lp[2]);
+        ol = E.tx_lp[0] * 0.18f + E.tx_lp[2] * 0.6f; orr = E.tx_lp[1] * 0.18f + E.tx_lp[2] * 0.6f;
+        break;
+    default: break;
+    }
+    *l = ol; *r = orr;
+}
+
+/* ------------------------------------------------------------------ the render --- */
+void g_render(float *lr, uint32_t n, float gain)
+{
+    uint32_t c0, s;
+    int i;
+    run_commands();
+    E.p = pbuf[pcur];
+    if (E.glimit < G_NG && ++E.gcalm >= 344u) { E.glimit++; E.gcalm = 0; }   /* two calm seconds: one more */
+    for (c0 = 0; c0 < n; c0 += CHUNK) {
+        const gparams_t *p = &E.p;
+        uint32_t cn = n - c0 < CHUNK ? n - c0 : CHUNK;
+        float lfo, pmul, wob, size_s, dens_hz, gnorm, interval, dryg, grg, fc, atk_step, d_rel, g_rel, scan_k;
+        float felt_atk, rsc, t60, lpan = 0.0f, send_d, fb_d, wet, rv_dd[4];
+        uint8_t live[G_NG];
+        int ng_live = 0, j;
+        float act = 0.0f, txg, pumpg = 1.0f;
+        int tick = 0, mem_rec = !E.mem_frozen;
+        E.rev_born = 0;
+        E.vib_ph += (float)cn * 5.5f / SR; if (E.vib_ph >= 1.0f) E.vib_ph -= 1.0f;
+        seq_chunk(cn, E.ext_bpm > 20.0f ? E.ext_bpm : p->bpm);   /* the loop's notes for this chunk, before the voices */
+        if (p->pulse != PULSE_OFF && p->pulse < NPULSE) {   /* PULSE: the beat (an outside clock's tempo wins) */
+            static const float DIV[NPULSE] = {1.0f, 1.0f, 0.5f, 1.0f / 3.0f, 0.25f, 0.125f};
+            float bpm = E.ext_bpm > 20.0f ? E.ext_bpm : p->bpm, per = SR * 60.0f / fm_maxf(bpm, 20.0f) * DIV[p->pulse];
+            E.pul_left -= (float)cn;
+            if (E.pul_left <= 0.0f) {
+                tick = 1;
+                E.pul_n++;
+                E.pul_left += per * (E.pul_n & 1u ? 1.0f + 0.33f * p->swing : 1.0f - 0.33f * p->swing);
+                if (E.pul_left < 0.0f) E.pul_left = per;
+                E.pump = 1.0f;
+            }
+            E.pump *= chunk_coef(per * 0.22f / SR);
+            pumpg = 1.0f - p->pump * 0.85f * E.pump;
+        } else E.pump = 0.0f;
+        if (E.mem_on) {                 /* MEMORY: its fade, its wandering, its grains' births */
+            /* its own grains, whatever the preset's: long (0.15 .. 0.45 s with SIZE), always about three at once, so
+             * the cloud is smooth, never a stutter of short pieces */
+            float msz = 0.15f + 0.3f * p->size, mint = msz * SR / 3.2f, span = (float)(E.mem_fill > 2u ? E.mem_fill - 2u : 1u);
+            E.mem_g += (E.mem_gt - E.mem_g) * (E.mem_gt > E.mem_g ? 0.01f : 0.004f);
+            if (E.mem_gt <= 0.0f && E.mem_g < 0.001f) { E.mem_on = 0; E.mem_frozen = 0; E.mem_fill = 0; }
+            E.mem_pos += (float)cn * 0.5f * p->mscan * p->mscan;
+            if (E.mem_pos >= span) E.mem_pos -= span;
+            E.mem_next -= (float)cn;
+            while (E.mem_next <= 0.0f && E.mem_on) {
+                int f = -1;
+                for (j = 0; j < G_NM; j++) if (!E.mg[j].on) { f = j; break; }
+                E.mem_next += mint * (1.0f + 0.3f * rnd());
+                if (f >= 0) {
+                    float at = 0.0f, semis = 0.0f, pan;
+                    int tries;
+                    for (tries = 0; tries < 6; tries++) {   /* somewhere near the wandering point, where it sounds */
+                        at = E.mem_pos + rnd() * (0.12f + 0.4f * p->spray * p->spray) * span;
+                        while (at < 0.0f) at += span;
+                        while (at >= span) at -= span;
+                        if (mem_loud[(uint32_t)at / MEM_BLK] > 60u) break;
+                    }
+                    if (tries == 6) {           /* a quiet stretch: on to the next place that sounds */
+                        uint32_t nb = (uint32_t)span / MEM_BLK, b0 = (uint32_t)at / MEM_BLK, q;
+                        for (q = 1; q <= nb; q++) {
+                            uint32_t bq = (b0 + q) % (nb ? nb : 1u);
+                            if (mem_loud[bq] > 60u) { at = (float)(bq * MEM_BLK) + rndu() * (float)MEM_BLK; break; }
+                        }
+                    }
+                    if (p->halo != HALO_OFF && p->halo < NHALO && rndu() < p->hamt) semis = rndu() < 0.5f ? 12.0f : 7.0f;
+                    E.mg[f].pos = (float)((E.mem_w + MEM_N - E.mem_fill) % MEM_N) + at;
+                    if (E.mg[f].pos >= (float)MEM_N) E.mg[f].pos -= (float)MEM_N;
+                    E.mg[f].step = 0.5f * fm_exp2f(semis * (1.0f / 12.0f));
+                    E.mg[f].ph = 0.0f;
+                    E.mg[f].inc = 1.0f / (msz * SR);
+                    pan = rnd() * (0.3f + 0.6f * p->width);
+                    E.mg[f].pr = fm_sqrtf(0.5f * (1.0f + pan));
+                    E.mg[f].pl = fm_sqrtf(0.5f * (1.0f - pan));
+                    E.mg[f].on = 1;
+                }
+            }
+            {                           /* each grain's level this chunk: MEMORY's level, its fade */
+                float g = p->mlev * p->mlev * 1.6f * E.mem_g;
+                for (j = 0; j < G_NM; j++) { E.mg[j].gl = E.mg[j].pl * g; E.mg[j].gr = E.mg[j].pr * g; }
+            }
+        }
+        /* ---- per chunk: the LFO, the wobble, the filters, the envelopes, the grains' births */
+        E.lfo_ph += (float)cn * exp_range(p->lrate, 0.05f, 8.0f) / SR;
+        if (E.lfo_ph >= 1.0f) E.lfo_ph -= 1.0f;
+        lfo = fm_sin_turns(E.lfo_ph);
+        E.wob1 += (float)cn * 0.53f / SR; if (E.wob1 >= 1.0f) E.wob1 -= 1.0f;
+        E.wob2 += (float)cn * 1.37f / SR; if (E.wob2 >= 1.0f) E.wob2 -= 1.0f;
+        wob = p->wobble * (24.0f * fm_sin_turns(E.wob1) + 9.0f * fm_sin_turns(E.wob2));   /* cents */
+        pmul = wob;
+        if (p->ltarget == LFO_PITCH) pmul += lfo * p->ldepth * 50.0f;   /* half a semitone at most */
+        pmul = fm_exp2f(pmul * (1.0f / 1200.0f));
+        if (p->ltarget == LFO_PAN) lpan = lfo * p->ldepth;
+        size_s = exp_range(p->size, 0.015f, 0.6f);
+        dens_hz = p->dens * p->dens * 70.0f;
+        gnorm = 1.5f / fm_sqrtf(1.0f + 0.7f * dens_hz * size_s);
+        interval = dens_hz > 0.05f ? SR / dens_hz : 1e9f;
+        dryg = fm_minf(1.0f, 2.0f * (1.0f - p->mix));
+        grg = fm_minf(1.0f, 2.0f * p->mix) * (dens_hz > 0.05f ? 1.0f : 0.0f);
+        fc = exp_range(p->tone, 450.0f, 18000.0f) * (1.0f - 0.82f * p->felt);
+        if (p->ltarget == LFO_FILTER) fc *= fm_exp2f(lfo * p->ldepth * 2.0f);
+        fc = fm_clampf(fc, 60.0f, 19000.0f);
+        E.ta = 1.0f - fm_expf(-6.2831853f * fc / SR);
+        felt_atk = p->felt * 0.035f;    /* felt: the hammer softened */
+        atk_step = (float)cn / (fm_maxf(exp_range(p->atk, 0.001f, 4.0f), felt_atk + 0.001f) * SR);
+        d_rel = chunk_coef(0.12f + p->pedal * p->pedal * 8.0f);
+        g_rel = chunk_coef(exp_range(p->rel, 0.05f, 8.0f));
+        scan_k = (1.0f - p->freeze) * (1.0f - p->freeze);
+        for (i = 0; i < G_NV; i++) {
+            voice_t *v = &E.v[i];
+            if (!v->on) continue;
+            voice_tick(v);
+            v->aenv = fm_minf(1.0f, v->aenv + atk_step);
+            if (!v->held) { v->denv *= d_rel; v->genv *= g_rel; }
+            v->scan += (float)cn * smp_ratio * scan_k;
+            {
+                const smp_ent_t *e = &smp_e[v->e];
+                float len = (float)e->len, span = len - (float)e->loop;
+                while (p->pos * (len - 1.0f) + v->scan >= len) v->scan -= span;
+            }
+            if (v->dry_on && (v->dgt < 0.002f || v->denv < 0.0005f)) v->dry_on = 0;
+            v->press += (v->ptarget - v->press) * 0.15f;
+            v->sw = p->press == PRESS_SWELL ? 1.0f + 1.5f * v->press * p->pamt : 1.0f;
+            v->rate = fm_exp2f((v->m - (float)smp_e[v->e].root) * (1.0f / 12.0f)) * smp_ratio * pmul;
+            if (p->press == PRESS_VIBRATO && v->press > 0.001f)   /* up to 40 cents, at 5.5 Hz */
+                v->rate *= fm_exp2f(fm_sin_turns(E.vib_ph) * v->press * p->pamt * (40.0f / 1200.0f));
+            if (grg > 0.0f && v->genv > 0.002f && !v->kill) {
+                if (tick) {                 /* PULSE: a burst of grains on the beat */
+                    int b, nb = 2 + (int)(p->dens * 5.0f);
+                    for (b = 0; b < nb; b++) spawn(i, lfo, size_s, gnorm);
+                } else if (p->pulse == PULSE_OFF) {
+                    float iv = interval;
+                    if (p->press == PRESS_DENSITY) iv /= 1.0f + 3.0f * v->press * p->pamt;
+                    v->gnext -= (float)cn;
+                    while (v->gnext <= 0.0f) {
+                        spawn(i, lfo, size_s, gnorm);
+                        v->gnext += iv * (1.0f + (0.15f + 0.8f * p->spray) * rnd());
+                        if (v->gnext < 8.0f) v->gnext = 8.0f;
+                    }
+                }
+            }
+            /* done: let go, the piano silent, no grain left and none to come. A held voice stays (silent, it
+             * may be), so its grains come back when DENSITY or MIX are turned up again */
+            if (!v->held && !v->kill && !v->dry_on && v->ng == 0 && (v->genv <= 0.002f || grg <= 0.0f)) v->on = 0;
+            if (v->on) act += v->amp * fm_maxf(v->genv * grg, v->denv * v->dgt * dryg) * v->aenv;
+        }
+        E.act += (fm_minf(1.0f, act * 0.6f) - E.act) * (act * 0.6f > E.act ? 0.02f : 0.004f);
+        ng_live = 0;
+        for (i = 0; i < G_NG; i++)      /* the grains sounding: their step and gain for this chunk, in a short list */
+            if (E.g[i].on) {
+                grain_t *g = &E.g[i];
+                const voice_t *v = &E.v[g->v];
+                float k = g->amp * v->genv * v->aenv * v->amp * v->kf * v->sw * grg * (1.0f / 32768.0f);
+                g->step = v->rate * g->rmul;
+                g->gl = k * g->pl;
+                g->gr = k * g->pr;
+                live[ng_live++] = (uint8_t)i;
+            }
+        rsc = 0.35f + 1.25f * p->rsize;
+        t60 = 0.6f + fm_powf(p->rsize, 1.5f) * 14.0f;
+        for (i = 0; i < 4; i++) {
+            float target = RV_BASE[i] * rsc;
+            E.rv_d[i] += (target - E.rv_d[i]) * 0.02f;   /* the size glides (turning it bends the room a little) */
+            if (E.rv_d[i] < 100.0f) E.rv_d[i] = target;
+            E.rv_g[i] = fm_exp2f(-9.965784f * E.rv_d[i] / (SR * t60));
+        }
+        E.rv_mph += (float)cn * 0.6f / SR; if (E.rv_mph >= 1.0f) E.rv_mph -= 1.0f;
+        for (i = 0; i < 4; i++)         /* the lines' slow wander (no metallic ring), per chunk */
+            rv_dd[i] = E.rv_d[i] + (i & 1 ? 3.0f : -3.0f) * fm_sin_turns(E.rv_mph + 0.25f * (float)i) + 4.0f;
+        {                               /* each texture levelled: at LEVEL 100 about as loud as the piano */
+            static const float TG[NTEX] = {0.0f, 2.3f, 3.5f, 5.0f, 3.0f, 2.0f, 6.0f};
+            txg = p->tex != TEX_OFF && p->tex < NTEX ?
+                  p->tlev * fm_sqrtf(p->tlev) * 0.6f * TG[p->tex] * (1.0f - p->treact + p->treact * E.act) : 0.0f;
+        }
+        if (txg > 0.0f) texture_chunk(p, cn);
+        send_d = p->delay * 0.8f;
+        fb_d = 0.2f + 0.55f * p->delay;
+        wet = p->rmix;
+        /* ---- per sample */
+        for (s = 0; s < cn; s++) {
+            float L = 0.0f, R = 0.0f;
+            for (i = 0; i < G_NV; i++) {   /* the dry piano */
+                voice_t *v = &E.v[i];
+                float o, gv;
+                if (!v->on || !v->dry_on) continue;
+                v->dfrac += v->rate;
+                while (v->dfrac >= 1.0f) {
+                    uint32_t was = v->dry.pos;
+                    v->d0 = v->d1; v->d1 = (float)dec_next(&v->dry); v->dfrac -= 1.0f;
+                    if (v->dry.pos < was) v->dgt *= 0.7f;  /* back at the loop: it fades on, as a piano does */
+                }
+                v->dg += (v->dgt - v->dg) * 0.0005f;   /* (gliding there: a step would tick) */
+                o = (v->d0 + (v->d1 - v->d0) * v->dfrac) * (1.0f / 32768.0f);
+                v->vlp += v->va * (o - v->vlp);
+                gv = v->vlp * v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * dryg;
+                L += gv * (0.7f - 0.4f * v->pan);
+                R += gv * (0.7f + 0.4f * v->pan);
+            }
+            for (j = 0; j < ng_live; j++) {   /* the grains */
+                grain_t *g = &E.g[live[j]];
+                float o;
+                if (!g->on) continue;
+                g->ph += g->inc;
+                if (g->ph >= 1.0f) { grain_off(g); continue; }
+                if (g->rev) {           /* backwards, out of its buffer */
+                    int32_t i0;
+                    float fr;
+                    g->rpos -= g->step;
+                    if (g->rpos < 0.0f) { grain_off(g); continue; }
+                    i0 = (int32_t)g->rpos;
+                    fr = g->rpos - (float)i0;
+                    o = (float)rbuf[g->rb][i0] + (float)(rbuf[g->rb][i0 + 1] - rbuf[g->rb][i0]) * fr;
+                } else {
+                    g->frac += g->step;
+                    while (g->frac >= 1.0f) { g->s0 = g->s1; g->s1 = (float)dec_next(&g->d); g->frac -= 1.0f; }
+                    o = g->s0 + (g->s1 - g->s0) * g->frac;
+                }
+                o *= window(g->ph);
+                L += o * g->gl;
+                R += o * g->gr;
+            }
+            if (mem_rec) {              /* MEMORY listens: the piano and its grains, at half the rate */
+                mem_h[mem_hw++ & 15u] = L + R;
+                if (E.mem_odd ^= 1u) {} else {
+                    mem_buf[E.mem_w] = mem_enc(mem_half_band());
+                    if (++E.mem_w >= MEM_N) E.mem_w = 0u;
+                    if (E.mem_fill < MEM_N) E.mem_fill++;
+                    E.mem_acc = 0.0f;
+                }
+            }
+            if (E.mem_on) {             /* MEMORY's cloud */
+                for (j = 0; j < G_NM; j++) {
+                    float o, fr, a, b;
+                    int32_t i0;
+                    if (!E.mg[j].on) continue;
+                    E.mg[j].ph += E.mg[j].inc;
+                    if (E.mg[j].ph >= 1.0f) { E.mg[j].on = 0; continue; }
+                    E.mg[j].pos += E.mg[j].step;
+                    if (E.mg[j].pos >= (float)MEM_N) E.mg[j].pos -= (float)MEM_N;
+                    i0 = (int32_t)E.mg[j].pos;
+                    fr = E.mg[j].pos - (float)i0;
+                    a = mem_dec(mem_buf[i0]);
+                    b = mem_dec(mem_buf[i0 + 1u >= MEM_N ? 0 : i0 + 1]);
+                    o = (a + (b - a) * fr) * window(E.mg[j].ph);
+                    L += o * E.mg[j].gl;
+                    R += o * E.mg[j].gr;
+                }
+            }
+            if (pumpg < 1.0f) { L *= pumpg; R *= pumpg; }
+            if (lpan != 0.0f) { float l = L, r = R; L = l * (1.0f - lpan * 0.8f); R = r * (1.0f + lpan * 0.8f); }
+            /* the tone */
+            E.tlpl += E.ta * (L - E.tlpl);
+            E.tlpr += E.ta * (R - E.tlpr);
+            L = E.tlpl; R = E.tlpr;
+            if (p->felt > 0.0f) {       /* felt: a little warmth (soft saturation) */
+                float k = 1.0f + 2.0f * p->felt;
+                L += p->felt * (fm_tanhf(L * k) / k - L) * 0.6f;
+                R += p->felt * (fm_tanhf(R * k) / k - R) * 0.6f;
+            }
+            if (txg > 0.0f) {           /* the texture, beside the piano (into the delay and the room too) */
+                float tl, tr;
+                texture(p, &tl, &tr);
+                L += tl * txg;
+                R += tr * txg;
+            }
+            /* the ping-pong delay */
+            {
+                float dlo, dro, in = (L + R) * 0.5f * send_d;
+                uint32_t rl = E.dl_w + DL_N - DL_L, rr = E.dl_w + DL_N - DL_R;
+                if (rl >= DL_N) rl -= DL_N;
+                if (rr >= DL_N) rr -= DL_N;
+                dlo = (float)dl_buf[0][rl] * (1.0f / 32767.0f);
+                dro = (float)dl_buf[1][rr] * (1.0f / 32767.0f);
+                E.dl_lpl += 0.35f * (dro - E.dl_lpl);   /* each repeat darker */
+                E.dl_lpr += 0.35f * (dlo - E.dl_lpr);
+                dl_buf[0][E.dl_w] = (int16_t)(fm_clampf(in + fb_d * E.dl_lpl, -1.0f, 1.0f) * 32767.0f);
+                dl_buf[1][E.dl_w] = (int16_t)(fm_clampf(fb_d * E.dl_lpr, -1.0f, 1.0f) * 32767.0f);
+                if (++E.dl_w >= DL_N) E.dl_w = 0u;
+                L += dlo * 0.85f;
+                R += dro * 0.85f;
+            }
+            /* the reverb: four lines, a Hadamard mix, damped, its size and decay from ROOM */
+            if (wet > 0.001f) {
+                float y[4], a, b, c, d, h[4], x = (L + R) * 0.18f, ol, orr;
+                int k;
+                for (k = 0; k < 4; k++) {
+                    y[k] = rd_line(rv_line[k], RV_MAXL, E.rv_w, rv_dd[k]);
+                    E.rv_lp[k] += 0.5f * (y[k] - E.rv_lp[k]);
+                }
+                a = E.rv_lp[0] + E.rv_lp[1]; b = E.rv_lp[0] - E.rv_lp[1];
+                c = E.rv_lp[2] + E.rv_lp[3]; d = E.rv_lp[2] - E.rv_lp[3];
+                h[0] = 0.5f * (a + c); h[1] = 0.5f * (b + d); h[2] = 0.5f * (a - c); h[3] = 0.5f * (b - d);
+                for (k = 0; k < 4; k++)
+                    rv_line[k][E.rv_w] = h[k] * E.rv_g[k] + (k & 1 ? -x : x);
+                if (++E.rv_w >= RV_MAXL) E.rv_w = 0u;
+                ol = E.rv_lp[0] + 0.6f * E.rv_lp[2];
+                orr = E.rv_lp[1] + 0.6f * E.rv_lp[3];
+                E.rv_hpl += 0.004f * (ol - E.rv_hpl); ol -= E.rv_hpl;   /* no rumble */
+                E.rv_hpr += 0.004f * (orr - E.rv_hpr); orr -= E.rv_hpr;
+                L = L * (1.0f - 0.45f * wet) + ol * wet * 1.6f;
+                R = R * (1.0f - 0.45f * wet) + orr * wet * 1.6f;
+            }
+            /* out: a soft limit, then MASTER */
+            if (S.ck_env > 0.001f) {    /* the click, dry, beside everything */
+                float ck = fm_sin_turns(S.ck_ph) * S.ck_env;
+                S.ck_ph += S.ck_inc; if (S.ck_ph >= 1.0f) S.ck_ph -= 1.0f;
+                S.ck_env *= 0.9975f;
+                L += ck; R += ck;
+            }
+            L = fm_tanhf(L * 1.1f);
+            R = fm_tanhf(R * 1.1f);
+            {
+                float lv = fm_fabsf(L) + fm_fabsf(R);
+                E.level += (lv * 0.5f - E.level) * 0.0005f;
+            }
+            E.gain_s += (gain - E.gain_s) * 0.004f;
+            lr[2u * (c0 + s)] = L * E.gain_s;
+            lr[2u * (c0 + s) + 1u] = R * E.gain_s;
+        }
+        E.tlpl = fm_flush(E.tlpl); E.tlpr = fm_flush(E.tlpr);
+        E.dl_lpl = fm_flush(E.dl_lpl); E.dl_lpr = fm_flush(E.dl_lpr);
+        for (i = 0; i < 4; i++) E.rv_lp[i] = fm_flush(E.rv_lp[i]);
+        for (i = 0; i < G_NV; i++) E.v[i].vlp = fm_flush(E.v[i].vlp);
+        for (i = 0; i < 4; i++) { E.tx_lp[i] = fm_flush(E.tx_lp[i]); E.dr_y1[i] = fm_flush(E.dr_y1[i]); E.dr_y2[i] = fm_flush(E.dr_y2[i]); }
+        for (i = 0; i < 2; i++) { E.tx_vl[i] = fm_flush(E.tx_vl[i]); E.tx_svl[i] = fm_flush(E.tx_svl[i]); E.tx_svb[i] = fm_flush(E.tx_svb[i]); }
+    }
+    {                                   /* for the screen */
+        uint8_t m = 0;
+        for (i = 0; i < G_NG; i++) {
+            const grain_t *g = &E.g[i];
+            float lv;
+            if (!g->on) continue;
+            disp_pos[m] = (uint8_t)((uint32_t)g->d.pos * 255u / (g->d.len ? g->d.len : 1u));
+            lv = window(g->ph) * fm_minf(1.0f, g->amp * E.v[g->v].genv * E.v[g->v].amp);
+            disp_lvl[m] = (uint8_t)(fm_clampf(lv, 0.0f, 1.0f) * 255.0f);
+            disp_v[m] = g->v;
+            m++;
+        }
+        disp_n = m;
+    }
+}
+
+int g_grains(uint8_t *pos, uint8_t *lvl, uint8_t *voice, int max)
+{
+    int i, m = disp_n;
+    if (m > max) m = max;
+    for (i = 0; i < m; i++) { pos[i] = disp_pos[i]; lvl[i] = disp_lvl[i]; voice[i] = disp_v[i]; }
+    return m;
+}
+
+int g_memory_on(void) { return E.mem_on; }
+
+int g_voice_pos(int v, uint8_t *note, uint8_t *pos)
+{
+    const voice_t *x;
+    float len, at;
+    if (v < 0 || v >= G_NV || !E.v[v].on || !smp_n) return 0;
+    x = &E.v[v];
+    len = (float)smp_e[x->e].len;
+    at = E.p.pos * (len - 1.0f) + x->scan;
+    if (at < 0.0f) at = 0.0f;
+    if (at >= len) at = len - 1.0f;
+    *note = (uint8_t)fm_clampf(x->m + 0.5f, 0.0f, 127.0f);
+    *pos = (uint8_t)(at * 255.0f / len);
+    return 1;
+}
+
+float g_level(void) { return E.level; }
+
+int g_env(int note, int at)             /* the sample note plays: its loudness at at (0..255 of its length), 0..255 */
+{
+    int e;
+    uint32_t nb;
+    if (!smp_n) return 0;
+    e = smp_nearest((float)note);
+    nb = (smp_e[e].len + (1u << CK_SH) - 1u) >> CK_SH;
+    return smp_env[ck_off[e] + (uint32_t)at * (nb - 1u) / 255u];
+}
