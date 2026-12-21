@@ -10,9 +10,9 @@
 #include <stdint.h>
 
 #define G_SR 44100.0f
-#define G_NV 8                          /* voices (notes at once) */
-#define G_NREV 5                        /* grains played backwards at once (each a RAM buffer) */
-#define G_NG 24                         /* grains at once at most, shared by the voices (CLOUD at 16: 63 % CPU) */
+#define G_NV 32                         /* voices (notes at once; the FM-1 has 8) */
+#define G_NREV 8                        /* grains played backwards at once (each a RAM buffer) */
+#define G_NG 64                         /* grains at once at most, shared by the voices (CLOUD at 16: 63 % CPU) */
 
 enum { LFO_POS, LFO_PITCH, LFO_FILTER, LFO_PAN, NLFO_TARGET };
 enum { HALO_OFF, HALO_OCT, HALO_FIFTH, HALO_OCT5, HALO_MAJ, HALO_MIN, HALO_SUS, HALO_MAJ9, NHALO };

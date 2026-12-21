@@ -253,7 +253,9 @@ void g_params(const gparams_t *p)       /* into the buffer the render does not r
 /* ------------------------------------------------------------------ state (render side) --- */
 typedef struct {
     uint8_t on, held, e, dry_on, ng;
-    uint8_t kill, pheld;                /* taken for another note: it fades out in ~3 ms first (no click), then pnote */
+    uint8_t kill, pheld;                /* 1: taken for another note: it fades out first (no click), then pnote;
+                                         * 2: let go for good (struck again elsewhere, or stolen): it fades out, then off */
+    float kfs;                          /* kf, smoothed per sample (no steps) */
     uint16_t note, pnote;               /* the note's id, the next one's */
     float m, pm, pvel, kf;              /* the pitch (MIDI, fractions too), the next note's pitch and velocity; the fade */
     float press, ptarget, sw;           /* the key's pressure (gliding to ptarget), SWELL's gain from it this chunk */
@@ -343,6 +345,7 @@ static struct {
     uint32_t rs_w;
     struct { uint8_t on; dec_t d; float g, pan; } nz[NZ_N];   /* the dampers' and the pedal's sounds */
     float bz[2][4], bb[6], bp[6], bk;   /* BODY: two biquads per side (low shelf, the box), their coefficients */
+    float lev_env, lev_g;               /* the grains' level rider */
 } I;
 
 /* a damper's or the pedal's sound, from sample e (-1: none), at gain g, near pitch m (its place in the stereo) */
@@ -353,7 +356,7 @@ static void noise(int e, float g, float m)
     for (j = 0; j < NZ_N; j++) if (!I.nz[j].on) { f = j; break; }
     if (f < 0) return;
     dec_start(&I.nz[f].d, e);
-    I.nz[f].g = g * E.p.reson * (1.0f / 32768.0f);
+    I.nz[f].g = g * 0.45f * E.p.reson * (1.0f / 32768.0f);   /* (quiet: a real damper is) */
     I.nz[f].pan = fm_clampf((m - 66.0f) * (1.0f / 40.0f), -0.6f, 0.6f);
     I.nz[f].on = 1;
 }
@@ -471,6 +474,7 @@ void g_init(void)
     zero(rs_buf, sizeof rs_buf);
     zero(&I, sizeof I);
     I.bk = -1.0f;
+    I.lev_g = 1.0f;
     zero(&d, sizeof d);
     d.tone = 0.7f; d.dyn = 0.6f; d.mix = 0.3f; d.size = 0.5f; d.dens = 0.3f; d.pos = 0.2f; d.rel = 0.4f; d.pedal = 0.4f;
     d.lrate = 0.3f; d.rsize = 0.5f; d.rmix = 0.3f; d.body = 0.5f;
@@ -523,7 +527,7 @@ static void voice_strike(voice_t *v, int note, float m, float vel)
     v->dryu.pos = 37u;                  /* (the unison string a hair later: no comb on the attack) */
     v->u0 = 0.0f; v->u1 = (float)dec_next(&v->dryu); v->ufrac = 0.0f; v->ulp = 0.0f;
     v->dfrac = 0.0f; v->dg = v->dgt = 1.0f; v->dry_on = 1;
-    v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kill = 0;
+    v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kfs = 1.0f; v->kill = 0;
     v->press = v->ptarget = 0.0f; v->sw = 1.0f;
     v->scan = 0.0f;
     v->gnext = 0.0f;
@@ -540,13 +544,14 @@ static void note_on(int note, float m, float vel)
     int i, best = -1;
     uint32_t oldest = 0xFFFFFFFFu;
     if (!smp_n) return;
-    for (i = 0; i < G_NV; i++)          /* the same note: struck again (or about to be) */
-        if (E.v[i].on && ((E.v[i].kill && E.v[i].pnote == note) || (!E.v[i].kill && E.v[i].note == note))) {
-            voice_take(&E.v[i], note, m, vel);
-            return;
-        }
+    for (i = 0; i < G_NV; i++) {        /* the same note struck again: the old one fades (a damper), the new one on its own voice */
+        if (E.v[i].on && E.v[i].kill == 1 && E.v[i].pnote == note) { E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
+        if (E.v[i].on && !E.v[i].kill && E.v[i].note == note) { E.v[i].kill = 2; E.v[i].held = 0; }
+    }
     for (i = 0; i < G_NV; i++)
         if (!E.v[i].on) { E.v[i].aenv = 0.0f; E.v[i].ng = 0; voice_strike(&E.v[i], note, m, vel); return; }
+    for (i = 0; i < G_NV; i++)          /* none free: one already fading takes it */
+        if (E.v[i].kill == 2) { E.v[i].kill = 1; E.v[i].pnote = (uint16_t)note; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
     for (i = 0; i < G_NV; i++)          /* none free: the oldest released one, else the oldest */
         if (!E.v[i].kill && !E.v[i].held && E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
     if (best < 0)
@@ -561,13 +566,15 @@ static void voice_tick(voice_t *v)
 {
     int i;
     if (!v->kill) return;
-    v->kf *= 0.35f;
-    if (v->kf > 0.01f) return;
+    v->kf *= v->kill == 1 ? 0.72f : 0.9f;   /* ~3 ms (a note waits) or ~10 ms; smoothed per sample (kfs) */
+    if (v->kf > 0.003f || v->kfs > 0.003f) return;
     for (i = 0; i < G_NG; i++)
         if (E.g[i].on && &E.v[E.g[i].v] == v) grain_off(&E.g[i]);
     v->ng = 0;
     v->aenv = 0.0f;
+    if (v->kill == 2) { v->on = 0; v->kill = 0; v->dry_on = 0; return; }
     voice_strike(v, v->pnote, v->pm, v->pvel);
+    v->vlp = v->vlpr = 0.0f;
     v->held = v->pheld;
 }
 
@@ -863,7 +870,33 @@ static float snap_iv(float m, float iv)
     const gparams_t *p = &E.p;
     float c, best = 0.0f, bd = 1e9f;
     int32_t per, i, s;
-    if (!p->sn || p->sper < 1.0f || iv == 0.0f) return iv;
+    if (iv == 0.0f) return iv;
+    if (!p->sn || p->sper < 1.0f || (p->sn == 12 && fm_fabsf(p->sper - 1200.0f) < 1.0f)) {
+        /* no key given (CHROMATIC): the notes held now are the harmony; one note alone: its octaves and fifths */
+        float pcs[G_NV + 2], t = m + iv, bt = t, bdd = 1e9f;
+        int n = 0, k, q;
+        for (k = 0; k < G_NV; k++) {
+            const voice_t *v = &E.v[k];
+            if (v->on && v->held && !v->kill) {
+                float pc = v->m - 12.0f * fm_floorf(v->m * (1.0f / 12.0f));
+                for (q = 0; q < n && fm_fabsf(pcs[q] - pc) > 0.2f; q++) {}
+                if (q == n && n < G_NV) pcs[n++] = pc;
+            }
+        }
+        if (n < 2) {
+            float pc = m - 12.0f * fm_floorf(m * (1.0f / 12.0f));
+            n = 0; pcs[n++] = pc; pcs[n++] = pc + 7.0f >= 12.0f ? pc - 5.0f : pc + 7.0f;
+        }
+        for (k = 0; k < n; k++) {
+            float base = pcs[k] + 12.0f * fm_floorf((t - pcs[k]) * (1.0f / 12.0f));
+            for (q = 0; q < 2; q++) {
+                float x = base + 12.0f * (float)q, d = fm_fabsf(x - t);
+                if (iv > 0.0f && x <= m + 0.5f) continue;   /* (up stays up) */
+                if (d < bdd) { bdd = d; bt = x; }
+            }
+        }
+        return bdd < 1e8f ? bt - m : iv;
+    }
     c = (m + iv - p->sbase) * 100.0f;
     per = (int32_t)(c / p->sper + 1000.0f) - 1000;   /* (floor) */
     for (i = per - 1; i <= per + 1; i++)
@@ -1316,12 +1349,15 @@ void g_render(float *lr, uint32_t n, float gain)
                     gp = (0.6f * fm_sin_turns(v->gph1) + 0.4f * fm_sin_turns(v->gph2)) * v->genv2 * glass * 0.2f;
                     ol += gp; orr += gp;
                 }
-                gv = v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * v->klev * dryg;   /* (the image is the recording's) */
+                v->kfs += (v->kf - v->kfs) * 0.02f;
+                gv = v->dg * v->denv * v->aenv * v->amp * v->kfs * v->sw * v->klev * dryg;   /* (the image is the recording's) */
                 dL += ol * gv * (0.7f - 0.15f * v->pan);
                 dR += orr * gv * (0.7f + 0.15f * v->pan);
             }
             instrument(p, &dL, &dR);    /* BODY, the strings ringing along, the dampers' sounds */
             L += dL; R += dR;
+            {
+            float gL = 0.0f, gR = 0.0f, ga;
             for (j = 0; j < ng_live; j++) {   /* the grains */
                 grain_t *g = &E.g[live[j]];
                 float o;
@@ -1342,8 +1378,15 @@ void g_render(float *lr, uint32_t n, float gain)
                     o = g->s0 + (g->s1 - g->s0) * g->frac;
                 }
                 o *= window(g->ph);
-                L += o * g->gl;
-                R += o * g->gr;
+                gL += o * g->gl;
+                gR += o * g->gr;
+            }
+            /* (plugin) the grains' level rider: many voices' clouds never pile up past a calm level */
+            ga = fm_fabsf(gL) + fm_fabsf(gR);
+            I.lev_env += (ga - I.lev_env) * (ga > I.lev_env ? 0.0015f : 0.00008f);
+            I.lev_g += (fm_minf(1.0f, 0.42f / fm_maxf(I.lev_env, 1e-4f)) - I.lev_g) * 0.0005f;
+            L += gL * I.lev_g;
+            R += gR * I.lev_g;
             }
             if (mem_rec) {              /* MEMORY listens: the piano and its grains, at half the rate */
                 mem_h[mem_hw++ & 15u] = L + R;

@@ -1,6 +1,12 @@
 # Changes
 
 ## Unreleased
+- No more clicks when playing fast with both hands: 32 voices instead of 8, up to 64 grains, a note struck again fades out smoothly
+- The presets are gentler: the piano leads, the grains and textures bloom around it
+- The dampers' and pedal's sounds are quieter
+- Without a SCALE the HALO takes its notes from the chord you hold (one note alone: its fifth and octave), never a wrong third
+- The grains have a level rider: a long cloud no longer piles up (AURORA)
+- DREAMCORE leans less, STARDUST is new: long glittering grains, the chord sparkling above it
 
 ## 1.1
 - The full grand: all 30 notes of the Salamander Grand Piano in four velocity layers, stereo, 16 bits (the FM-1's nine notes in 4 bits before)

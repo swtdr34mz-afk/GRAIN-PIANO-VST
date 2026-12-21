@@ -88,6 +88,20 @@ int main()
                   std::abs(a5 - 12) < 0.01f,
               "HALO in C minor: +" + juce::String(a1) + " +" + juce::String(a2) + " +" + juce::String(a3) + " +" + juce::String(a4) + " +" + juce::String(a5));
     }
+    /* no key given: the HALO lands on the chord being held (A minor: over A a minor third, not C#) */
+    {
+        auto e = std::make_unique<gp::Engine>();
+        e->g_init();
+        e->E.p.sn = 12; e->E.p.sper = 1200.0f; e->E.p.sbase = 60.0f;
+        const float ch[3] = { 57.0f, 60.0f, 64.0f };
+        for (int i = 0; i < 3; ++i) { e->E.v[i].on = 1; e->E.v[i].held = 1; e->E.v[i].m = ch[i]; }
+        const float a1 = e->snap_iv(57.0f, 4.0f), a2 = e->snap_iv(60.0f, 4.0f), a3 = e->snap_iv(57.0f, 12.0f);
+        for (int i = 0; i < 3; ++i) e->E.v[i].on = 0;
+        e->E.v[0].on = 1; e->E.v[0].held = 1; e->E.v[0].m = 50.0f;
+        const float a4 = e->snap_iv(50.0f, 4.0f);   /* one note alone: its fifth or octave, never a third */
+        CHECK(std::abs(a1 - 3) < 0.01f && std::abs(a2 - 4) < 0.01f && std::abs(a3 - 12) < 0.01f && (std::abs(a4 - 7) < 0.01f || std::abs(a4 - 12) < 0.01f || std::abs(a4 - 5) < 0.01f),
+              "HALO on the held chord (A minor): +" + juce::String(a1) + " +" + juce::String(a2) + " +" + juce::String(a3) + ", one note: +" + juce::String(a4));
+    }
     /* PERFORM: all four up, every preset: finite and guarded; each alone changes the sound a lot */
     for (int pr = 0; pr < NPRESET; ++pr) {
         GpProcessor p;
@@ -180,10 +194,58 @@ int main()
             CHECK(e1 > e0 * 1.15, "RESONANCE 100 with the pedal: the strings ring along (" + juce::String(e1 / std::max(1e-9, e0), 2) + "x)");
         }
     }
+    /* two hands, fast (the preset as it starts): a bass line in 8ths, 5-note chords in 16ths at 90 BPM; no clicks.
+     * A click: a jump in the signal's slope far above what the music around it has */
+    {
+        auto clicks = [](bool fast) {
+            GpProcessor p;
+            p.setCurrentProgram(0);
+            p.prepareToPlay(44100.0, 256);
+            juce::AudioBuffer<float> b(2, 256);
+            juce::MidiBuffer m;
+            std::vector<float> x;
+            const double s16 = 44100.0 * 60.0 / 90.0 / 4.0;
+            const int bass[8] = { 36, 43, 48, 43, 41, 48, 53, 48 };
+            const int ch[4][5] = { { 60, 64, 67, 71, 74 }, { 57, 60, 64, 67, 72 }, { 53, 57, 60, 64, 69 }, { 55, 59, 62, 65, 67 } };
+            int64_t t = 0;
+            for (int blk = 0; blk < 2000; ++blk) {
+                for (int i = 0; i < 256; ++i, ++t) {
+                    const int st = (int)((double)t / s16), ph = (int)std::fmod((double)t, s16);
+                    if (st >= 140) continue;
+                    if (ph == 0) {
+                        const int c = (st / 16) % 4;
+                        if (fast || st % 2 == 0) for (int n : ch[c]) m.addEvent(juce::MidiMessage::noteOn(1, n, (juce::uint8)(80 + (st % 3) * 15)), i);
+                        if (st % 2 == 0) m.addEvent(juce::MidiMessage::noteOn(1, bass[(st / 2) % 8], (juce::uint8)100), i);
+                    }
+                    if (ph == (int)(s16 * 0.8)) {
+                        const int c = (st / 16) % 4;
+                        for (int n : ch[c]) m.addEvent(juce::MidiMessage::noteOff(1, n), i);
+                        if (st % 2 == 1) m.addEvent(juce::MidiMessage::noteOff(1, bass[(st / 2) % 8]), i);
+                    }
+                }
+                b.clear(); p.processBlock(b, m); m.clear();
+                for (int i = 0; i < 256; ++i) x.push_back(b.getSample(0, i));
+            }
+            /* the second difference against its own neighbourhood (5 ms) */
+            double worst = 0.0;
+            std::vector<double> d2(x.size(), 0.0);
+            for (size_t i = 2; i < x.size(); ++i) d2[i] = std::abs((double)x[i] - 2.0 * x[i - 1] + x[i - 2]);
+            for (size_t i = 220; i + 220 < d2.size(); i += 1) {
+                if (d2[i] < 0.01) continue;
+                double s = 0.0;
+                for (size_t k = i - 220; k < i + 220; ++k) s += d2[k];
+                const double avg = (s - d2[i]) / 439.0;
+                worst = std::max(worst, d2[i] / std::max(1e-5, avg));
+            }
+            return worst;
+        };
+        const double w8 = clicks(false), w16 = clicks(true);
+        CHECK(w8 < 12.0 && w16 < 12.0, "two hands, chords in 8ths and 16ths at 90: no clicks (worst " + juce::String(w8, 1) + ", " + juce::String(w16, 1) + ")");
+    }
     /* RELEASE at its top: a second after letting go the note still rings */
     {
         GpProcessor p;
-        p.setValue(gp::K_REL, 100); p.setValue(gp::K_MIX, 100); p.setValue(gp::K_RMIX, 0); p.setValue(gp::K_DELAY, 0);
+        p.setValue(gp::K_REL, 100); p.setValue(gp::K_MIX, 100); p.setValue(gp::K_RMIX, 0); p.setValue(gp::K_DELAY, 0); p.setValue(gp::K_DENS, 60);
         Run r(p);
         r.on(60);
         r.blocks(60);
