@@ -536,19 +536,15 @@ struct PageDef { const char *name; std::vector<std::pair<int, const char *>> k; 
 const std::vector<PageDef> &pages()
 {
     using namespace gp;
-    static const std::vector<PageDef> P = {
-        { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { gpx::X_VOLUME, "VOLUME" } } },
-        { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" } } },
-        { "ENVELOPE", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_PEDAL, "PEDAL" }, { K_FREEZE, "FREEZE" } } },
-        { "MOVEMENT", { { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } },
-        { "ROOM", { { K_RSIZE, "ROOM" }, { K_RMIX, "REVERB" }, { K_DELAY, "DELAY" }, { K_FELT, "FELT" } } },
-        { "MAGIC", { { K_REV, "REVERSE" }, { K_HALO, "HALO" }, { K_HAMT, "HALO MIX" }, { K_WIDTH, "WIDTH" } } },
-        { "TEXTURE", { { K_TEX, "TEXTURE" }, { K_TLEV, "LEVEL" }, { K_TCHAR, "CHAR" }, { K_TREACT, "REACT" } } },
-        { "TOUCH", { { K_PRESS, "PRESSURE" }, { K_PAMT, "AMOUNT" }, { K_MLEV, "MEMORY" }, { K_MSCAN, "WANDER" } } },
-        { "PULSE", { { K_PULSE, "PULSE" }, { K_SWING, "SWING" }, { K_PUMP, "PUMP" } } },
+    static const std::vector<PageDef> P = {   /* (the FM-1's thirteen pages, folded into eight of six) */
+        { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { K_PEDAL, "PEDAL" }, { K_FELT, "FELT" }, { gpx::X_VOLUME, "VOLUME" } } },
+        { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" }, { K_FREEZE, "FREEZE" }, { K_WIDTH, "WIDTH" } } },
+        { "MOTION", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } },
+        { "SPACE", { { K_RSIZE, "ROOM" }, { K_RMIX, "REVERB" }, { K_DELAY, "DELAY" }, { K_REV, "REVERSE" }, { K_HALO, "HALO" }, { K_HAMT, "HALO MIX" } } },
+        { "TEXTURE", { { K_TEX, "TEXTURE" }, { K_TLEV, "LEVEL" }, { K_TCHAR, "CHAR" }, { K_TREACT, "REACT" }, { K_PRESS, "PRESSURE" }, { K_PAMT, "AMOUNT" } } },
+        { "PULSE", { { K_PULSE, "PULSE" }, { K_SWING, "SWING" }, { K_PUMP, "PUMP" }, { K_MLEV, "MEMORY" }, { K_MSCAN, "WANDER" } } },
         { "LOOP", { { gpx::X_LEN, "LENGTH" }, { gpx::X_QUANT, "QUANTIZE" }, { gpx::X_CLICK, "CLICK" }, { gpx::X_TEMPO, "TEMPO" } } },
-        { "SCALE", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" } } },
-        { "SPLIT", { { gpx::X_SOCT, "SPLIT" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
+        { "KEYS", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" }, { gpx::X_SOCT, "SPLIT" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
     };
     return P;
 }
@@ -605,9 +601,9 @@ void Panel::build()
         t->onPress = [this, i](const juce::MouseEvent &) { showPage((int)i); };
         tabs.push_back(t);
         const int n = (int)P[i].k.size();
-        const float slot = (PAGE.getWidth() - 40.0f) / 4.0f, x0 = PAGE.getCentreX() - slot * (float)n * 0.5f;
+        const float slot = (PAGE.getWidth() - 40.0f) / 6.0f, x0 = PAGE.getCentreX() - slot * (float)n * 0.5f;
         for (int j = 0; j < n; ++j) {
-            auto *l = light(P[i].k[(size_t)j].first, R2(x0 + slot * (float)j, PAGE.getY() + 14.0f, slot, PAGE.getHeight() - 22.0f), 64.0f,
+            auto *l = light(P[i].k[(size_t)j].first, R2(x0 + slot * (float)j, PAGE.getY() + 14.0f, slot, PAGE.getHeight() - 22.0f), 56.0f,
                             P[i].k[(size_t)j].second);
             l->getProperties().set("page", (int)i);
         }

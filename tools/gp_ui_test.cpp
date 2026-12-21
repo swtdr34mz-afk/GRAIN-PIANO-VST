@@ -6,6 +6,7 @@
 #include "../src/WindowSize.h"
 #include <iostream>
 #include <cmath>
+#include <set>
 
 static int fails = 0;
 #define CHECK(c, what) do { if (!(c)) { std::cout << "FAIL: " << what << "\n"; ++fails; } else std::cout << "ok   " << what << "\n"; } while (0)
@@ -170,7 +171,7 @@ int main()
         /* every knob has a name, sits inside the panel, and none overlaps another */
         auto &panel = ed->getPanel();
         bool inside = true, apart = true;
-        for (int pg = 0; pg < 12; ++pg) {             /* every page: its light columns inside the panel, none on another */
+        for (int pg = 0; pg < 8; ++pg) {             /* every page: its light columns inside the panel, none on another */
             panel.showPage(pg);
             for (auto *k : panel.knobs) {
                 if (!k->isVisible()) continue;
@@ -180,6 +181,14 @@ int main()
             }
         }
         CHECK(inside && apart, "every page: light columns inside the panel, none on another");
+        {   /* every parameter has its light (the MEMORY freeze: its button) */
+            std::set<int> has;
+            for (auto *k : panel.knobs) has.insert(k->index());
+            bool all = true;
+            for (int q = 0; q < gpx::NPARAM; ++q)
+                if (gpx::exists(q) && q != gpx::X_MEMORY && !has.count(q)) { all = false; std::cout << "  no light: " << gpx::paramName(q) << "\n"; }
+            CHECK(all, "every parameter on a page");
+        }
         panel.showPage(0);
         ed.reset();
     }
