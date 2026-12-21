@@ -2,7 +2,7 @@
 
 ## Unreleased
 - [minor] The full grand: all 30 notes of the Salamander Grand Piano in four velocity layers, stereo, 16 bits (the FM-1's nine notes in 4 bits before)
-- New first page PERFORM: four macros (MELT, SCATTER, INFINITE, RUST) that change the whole sound on every preset, ready for MIDI Learn
+- New first page PERFORM: four macros (MELT, FLOW, INFINITE, GLOW) that change the whole sound on every preset, ready for MIDI Learn
 - Long macro names and values are no longer cut off
 
 ## 1.0

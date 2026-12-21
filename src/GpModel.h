@@ -55,15 +55,15 @@ inline const wmacro_t WORLD[NWORLD] = {
     {"MELT", "the piano melts into a slow cloud of grains", 9,
      {{K_MIX, 85, 0}, {K_DENS, 55, 0}, {K_SIZE, 45, 0}, {K_FREEZE, 60, 0}, {K_ATK, 40, 0}, {K_REL, 45, 0},
       {K_RMIX, 25, 0}, {K_PEDAL, 40, 0}, {K_TONE, -10, 0}}},
-    {"SCATTER", "the grains break loose: short, sprayed, backwards, wobbling", 9,
-     {{K_SPRAY, 85, 0}, {K_REV, 65, 0}, {K_SIZE, -50, 0}, {K_DENS, 35, 0}, {K_MIX, 40, 0}, {K_LRATE, 45, 0},
-      {K_LDEPTH, 55, 0}, {K_WOBBLE, 50, 0}, {K_WIDTH, 50, 0}}},
+    {"FLOW", "long grains drift slowly through the note, wide and soft", 9,
+     {{K_SIZE, 45, 0}, {K_DENS, 40, 0}, {K_MIX, 45, 0}, {K_SPRAY, 15, 0}, {K_LTARGET, LFO_POS, 30}, {K_LDEPTH, 45, 0},
+      {K_LRATE, -20, 0}, {K_ATK, 45, 0}, {K_WIDTH, 55, 0}}},
     {"INFINITE", "the room grows endless, a halo of octaves and fifths rises", 9,
      {{K_RSIZE, 75, 0}, {K_RMIX, 60, 0}, {K_DELAY, 55, 0}, {K_HALO, HALO_OCT5, 35}, {K_HAMT, 70, 0},
       {K_WIDTH, 45, 0}, {K_PEDAL, 50, 0}, {K_REL, 35, 0}, {K_TONE, 15, 0}}},
-    {"RUST", "an old tape: dark, felted, wavering, dusty", 8,
-     {{K_TONE, -60, 0}, {K_FELT, 70, 0}, {K_WOBBLE, 55, 0}, {K_TEX, TEX_VINYL, 30}, {K_TLEV, 15, 0},
-      {K_TCHAR, 40, 0}, {K_DYN, -35, 0}, {K_PUMP, 30, 0}}},
+    {"GLOW", "warm and golden: felt, a maj9 halo, the pedal down", 9,
+     {{K_FELT, 55, 0}, {K_TONE, -15, 0}, {K_HALO, HALO_MAJ9, 30}, {K_HAMT, 65, 0}, {K_PEDAL, 45, 0}, {K_RMIX, 30, 0},
+      {K_REL, 30, 0}, {K_DELAY, 20, 0}, {K_MIX, 40, 0}}},
 };
 
 /* the engine's parameters from the knobs (0..100 or a name's number), the preset's two macros on top (at 0 the preset

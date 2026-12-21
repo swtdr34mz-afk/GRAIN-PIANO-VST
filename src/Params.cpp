@@ -7,10 +7,10 @@ using namespace gp;
 
 static const char *const X_NAME[NPARAM - NK] = {"Scale", "Root", "Keys", "Split", "Split Point", "Left Scale",
                                                 "Loop Length", "Quantize", "Click", "Tempo", "Memory Freeze", "Volume",
-                                                "Melt", "Scatter", "Infinite", "Rust"};
+                                                "Melt", "Flow", "Infinite", "Glow"};
 static const char *const X_ID[NPARAM - NK] = {"scale", "root", "keys", "split", "split_point", "left_scale",
                                               "loop_length", "quantize", "click", "tempo", "memory_freeze", "volume",
-                                              "perform_melt", "perform_scatter", "perform_infinite", "perform_rust"};
+                                              "perform_melt", "perform_flow", "perform_infinite", "perform_glow"};
 
 int listCount(int p)
 {

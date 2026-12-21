@@ -540,7 +540,7 @@ const std::vector<PageDef> &pages()
 {
     using namespace gp;
     static const std::vector<PageDef> P = {   /* (the FM-1's thirteen pages, folded into eight of six) */
-        { "PERFORM", { { gpx::X_W1, "MELT" }, { gpx::X_W2, "SCATTER" }, { gpx::X_W3, "INFINITE" }, { gpx::X_W4, "RUST" } } },
+        { "PERFORM", { { gpx::X_W1, "MELT" }, { gpx::X_W2, "FLOW" }, { gpx::X_W3, "INFINITE" }, { gpx::X_W4, "GLOW" } } },
         { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { K_PEDAL, "PEDAL" }, { K_FELT, "FELT" }, { gpx::X_VOLUME, "VOLUME" } } },
         { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" }, { K_FREEZE, "FREEZE" }, { K_WIDTH, "WIDTH" } } },
         { "MOTION", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } },
