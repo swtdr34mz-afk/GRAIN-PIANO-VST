@@ -1,0 +1,23 @@
+# Notes for working on GRAIN PIANO (the plugin)
+
+## Working rules (several chats work on these repos at the same time)
+
+- Before you start: list the open PRs (`gh api repos/swtdr34mz-afk/GRAIN-PIANO-VST/pulls?state=open --jq '.[]|[.number,.title]'`).
+  If one already covers the same topic, build on its branch instead of opening a second PR.
+- Notes go only under `## Unreleased` in CHANGES.md, one point per line (`[minor]` / `[major]` for a bigger step,
+  `<!-- no-announce -->` for no Discord post). Never touch VERSION: the release sets it after the merge.
+- Shared code (`SwtdHelp.h` ...) lives in swtdr34mz-afk/swtd-common (the submodule `common/`); `src/Swtd*.h` forward there.
+- Open the PR when the work is done and stop there: `automerge` merges it once the build is green, the release follows.
+  The label `hold` keeps a PR from merging.
+- Save tokens: short outputs (`--jq`, `tail`), no long logs, nothing checked twice.
+
+## This repo
+- Start with HANDOFF.md.
+- `dsp/grain.c` / `grain.h` are the FM-1 mod's engine (swtdr34mz-afk/GRAIN_PIANO), copied with two changes: `g_render`
+  writes floats, and a forward declaration is gone. `dsp/GrainEngine.h` includes it inside a struct: one engine per
+  plugin instance. Fix sound bugs in the firmware repo and copy them over.
+- `src/GpTables.inc`: the presets, macros and scales, cut from the mod's `app.c` unchanged.
+- Tests and the panel's picture: `cmake -B build-tools -DGP_TOOLS=ON` (`tools/gp_ui_test.cpp`, `tools/gp_render.cpp`;
+  `GP_ZOOM=1` also writes every section zoomed). Without X11 dev headers locally: CXXFLAGS="-DJUCE_USE_XRANDR=0
+  -DJUCE_USE_XINERAMA=0 -DJUCE_USE_XCURSOR=0 -DJUCE_USE_XRENDER=0".
+- Licence GPL-3.0 (the engine).
