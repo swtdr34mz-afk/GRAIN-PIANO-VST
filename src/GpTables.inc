@@ -30,55 +30,17 @@ inline const uint8_t PRESET_K[NPRESET][NK] = {
     {66, 50, 40, 72, 50, 55, 16, 40, 75, 70, 55, 15, 30, LFO_PAN, 3, 78, 45, 28, 15, 0, HALO_MAJ9, 50, 90, TEX_VINYL, 6, 30, 25, PRESS_SWELL, 50, 70, 35, PULSE_OFF, 55, 25, 40, 0, 0},
 };
 
+/* (plugin) the presets' own two macros: the grains that listen (grain.c), beside the piano, which stays as it is */
+enum { K_PRISM = NK, K_LIQUID, K_GHOSTS, K_MIRROR, K_AFTERGLOW };
 inline const macro_t MACRO[NPRESET][2] = {
-    {   /* CONCERT GRAND: the grand opens into a cloud; a halo of octaves and fifths rises over it */
-        {"BLOOM", 7, {{K_MIX, 70, 0}, {K_DENS, 45, 0}, {K_SIZE, 25, 0}, {K_FREEZE, 60, 0}, {K_RMIX, 30, 0},
-                      {K_RSIZE, 35, 0}, {K_ATK, 15, 0}}},
-        {"SHIMMER", 7, {{K_HALO, HALO_OCT5, 5}, {K_HAMT, 65, 0}, {K_MIX, 50, 0}, {K_DENS, 35, 0}, {K_TONE, 15, 0},
-                        {K_RMIX, 25, 0}, {K_WIDTH, 30, 0}}},
-    },
-    {   /* FELT PIANO: drifts into a dream; an old cassette full of dust */
-        {"DREAM", 7, {{K_MIX, 55, 0}, {K_FREEZE, 55, 0}, {K_REL, 40, 0}, {K_ATK, 25, 0}, {K_RMIX, 30, 0},
-                      {K_WOBBLE, 25, 0}, {K_DENS, 30, 0}}},
-        {"DUSTY", 7, {{K_TEX, TEX_VINYL, 5}, {K_TLEV, 35, 0}, {K_FELT, 20, 0}, {K_WOBBLE, 50, 0}, {K_TONE, -20, 0},
-                      {K_LTARGET, LFO_PITCH, 5}, {K_LDEPTH, 30, 0}}},
-    },
-    {   /* CLOUD: a storm of scattered grains, backwards; heaven: the cloud lifts an octave and a fifth */
-        {"STORM", 7, {{K_SPRAY, 60, 0}, {K_DENS, 30, 0}, {K_SIZE, -50, 0}, {K_REV, 40, 0}, {K_LRATE, 50, 0},
-                      {K_LDEPTH, 50, 0}, {K_WIDTH, 15, 0}}},
-        {"HEAVEN", 6, {{K_HALO, HALO_OCT5, 5}, {K_HAMT, 65, 0}, {K_RSIZE, 15, 0}, {K_RMIX, 30, 0}, {K_TONE, 20, 0},
-                       {K_FREEZE, 15, 0}}},
-    },
-    {   /* AURORA: the lights move; then it bursts into glittering sixteenths */
-        {"N. LIGHTS", 6, {{K_LRATE, 30, 0}, {K_LDEPTH, 55, 0}, {K_SPRAY, 40, 0}, {K_HAMT, 35, 0}, {K_WIDTH, 15, 0},
-                          {K_DELAY, 35, 0}}},
-        {"SUPERNOVA", 7, {{K_SIZE, -45, 0}, {K_DENS, 35, 0}, {K_SPRAY, 55, 0}, {K_REV, 35, 0},
-                          {K_PULSE, PULSE_16, 55}, {K_PUMP, 30, 0}, {K_TONE, 15, 0}}},
-    },
-    {   /* MIDNIGHT RAIN: the rain gets heavy; city lights: a minor halo, echoes, then a slow pulse */
-        {"DOWNPOUR", 6, {{K_TLEV, 60, 0}, {K_TCHAR, 45, 0}, {K_LDEPTH, 30, 0}, {K_RMIX, 20, 0}, {K_DENS, 25, 0},
-                         {K_SPRAY, 20, 0}}},
-        {"NEON", 7, {{K_HALO, HALO_MIN, 5}, {K_HAMT, 50, 0}, {K_DELAY, 45, 0}, {K_TONE, 25, 0},
-                     {K_PULSE, PULSE_8, 60}, {K_PUMP, 40, 0}, {K_FELT, -40, 0}}},
-    },
-    {   /* DREAMCORE: everything melts; then it glitches in swung sixteenths */
-        {"MELT", 6, {{K_WOBBLE, 55, 0}, {K_REV, 35, 0}, {K_LDEPTH, 40, 0}, {K_FREEZE, 30, 0}, {K_TONE, -25, 0},
-                     {K_SIZE, 20, 0}}},
-        {"GLITCH", 6, {{K_SIZE, -60, 0}, {K_DENS, 35, 0}, {K_SPRAY, 50, 0}, {K_PULSE, PULSE_16, 30},
-                       {K_PUMP, 50, 0}, {K_SWING, 40, 0}}},
-    },
-    {   /* UNDERWATER: down into the deep sea; up to the surface, the light coming through */
-        {"DEEPER", 6, {{K_TONE, -30, 0}, {K_LDEPTH, 25, 0}, {K_TLEV, 40, 0}, {K_TCHAR, 35, 0}, {K_RSIZE, 15, 0},
-                       {K_WOBBLE, 25, 0}}},
-        {"SURFACE", 6, {{K_TONE, 45, 0}, {K_HALO, HALO_OCT, 5}, {K_HAMT, 50, 0}, {K_SPRAY, 35, 0},
-                        {K_LRATE, 40, 0}, {K_WIDTH, 25, 0}}},
-    },
-    {   /* STARDUST: out into space; then a lo-fi beat */
-        {"COSMOS", 6, {{K_RSIZE, 25, 0}, {K_RMIX, 35, 0}, {K_FREEZE, 30, 0}, {K_HAMT, 40, 0}, {K_WIDTH, 20, 0},
-                       {K_DELAY, 30, 0}}},
-        {"BEAT", 6, {{K_PULSE, PULSE_8, 5}, {K_PUMP, 50, 0}, {K_SWING, 30, 0}, {K_DENS, 30, 0}, {K_TLEV, 30, 0},
-                     {K_TCHAR, 25, 0}}},
-    },
+    {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"LIQUID", 1, {{K_LIQUID, 100, 0}}}},   /* CONCERT GRAND */
+    {{"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}, {"LIQUID", 1, {{K_LIQUID, 100, 0}}}},   /* FELT PIANO */
+    {{"LIQUID", 1, {{K_LIQUID, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* CLOUD */
+    {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}},   /* AURORA */
+    {{"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}, {"MIRROR", 1, {{K_MIRROR, 100, 0}}}},   /* MIDNIGHT RAIN */
+    {{"LIQUID", 1, {{K_LIQUID, 100, 0}}}, {"MIRROR", 1, {{K_MIRROR, 100, 0}}}},   /* DREAMCORE */
+    {{"MIRROR", 1, {{K_MIRROR, 100, 0}}}, {"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}},   /* UNDERWATER */
+    {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* STARDUST */
 };
 
 inline const scale_t SCALES[] = {

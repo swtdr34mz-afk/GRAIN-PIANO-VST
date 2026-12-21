@@ -70,7 +70,7 @@ inline const wmacro_t WORLD[NWORLD] = {
  * as it is, turned up it comes to life), and the tempo (BPM) */
 inline gparams_t makeParams(const int *kin, int preset, float bpm, const int *world = nullptr)
 {
-    int k[NK];
+    int k[NK + NXF] = {};          /* (after the knobs: the grains that listen, K_PRISM ..) */
     for (int i = 0; i < NK; ++i) k[i] = kin[i];
     for (int m = 0; m < 2; ++m) {
         const macro_t *mc = &MACRO[(preset % NPRESET + NPRESET) % NPRESET][m];
@@ -100,6 +100,7 @@ inline gparams_t makeParams(const int *kin, int preset, float bpm, const int *wo
     p.tex = (uint8_t)k[K_TEX]; p.tlev = F(K_TLEV); p.tchar = F(K_TCHAR); p.treact = F(K_TREACT);
     p.press = (uint8_t)k[K_PRESS]; p.pamt = F(K_PAMT); p.mlev = F(K_MLEV); p.mscan = F(K_MSCAN);
     p.pulse = (uint8_t)k[K_PULSE]; p.bpm = bpm; p.swing = F(K_SWING); p.pump = F(K_PUMP);
+    for (int i = 0; i < NXF; ++i) p.xf[i] = F(NK + i);
     return p;
 }
 

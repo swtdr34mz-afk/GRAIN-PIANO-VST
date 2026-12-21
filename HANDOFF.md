@@ -16,6 +16,10 @@
   (highpassed attack, wood knock, metal ping 4x/8x), instrument_chunk/instrument(): BODY biquads, RS_N=18 comb strings
   tuned to the SCALE, damper/pedal one-shots (PNO2 kinds 1-3, g_pedal). gp_render: GP_SET=id=v,..  GP_PEDAL=1.
 
+- The grains that listen (plugin only, grain.c "X"): a second grain layer beside the piano, gparams xf[NXF], driven only by
+  the presets' two macros (GpTables MACRO, pseudo knobs K_PRISM ..). Knows the held chord (x_chord), 32 notes of history.
+  Demos: GP_PHRASE=1 GP_SET=macro_1=100 gp_render out.wav <prog> 18.
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.

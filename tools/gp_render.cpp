@@ -47,12 +47,27 @@ int main(int argc, char **argv)
         const int chords[4][3] = { { 48, 55, 64 }, { 45, 52, 60 }, { 41, 48, 57 }, { 43, 50, 59 } };
         for (int b = 0; b < total; ++b) {
             const int per = total / 5, c = b / juce::jmax(1, per);
+            if (std::getenv("GP_PHRASE")) {     /* a played phrase: bass, chords, a tune and rests (Am9 Fmaj9 C/E G6), 76 BPM */
+                struct Ev { float at, len; int n, v; };
+                static const Ev ph[] = {
+                    {0,3.6f,45,72},{0.02f,3.5f,60,58},{0.04f,3.5f,64,56},{0.06f,3.5f,67,60},{1,0.9f,71,78},{2,0.45f,72,74},{2.5f,1.2f,76,84},
+                    {4,3.6f,41,72},{4.02f,3.5f,57,56},{4.04f,3.5f,60,56},{4.06f,3.5f,64,58},{5,0.9f,72,76},{6,0.45f,69,70},{6.5f,1.2f,67,74},
+                    {8,3.6f,40,74},{8.02f,3.5f,55,58},{8.04f,3.5f,60,56},{8.06f,3.5f,64,60},{9,0.9f,67,76},{10,0.45f,71,78},{10.5f,1.2f,72,86},
+                    {12,5.5f,43,70},{12.02f,5.5f,59,56},{12.04f,5.5f,62,56},{12.06f,5.5f,64,58},{13,1.8f,74,76}};
+                for (auto &e : ph) {
+                    const auto on = (int64_t)(e.at * 44100.0 * 60.0 / 76.0), off = (int64_t)((e.at + e.len) * 44100.0 * 60.0 / 76.0);
+                    const int64_t t0 = (int64_t)b * 512;
+                    if (on >= t0 && on < t0 + 512) midi.addEvent(juce::MidiMessage::noteOn(1, e.n, (juce::uint8)e.v), (int)(on - t0));
+                    if (off >= t0 && off < t0 + 512) midi.addEvent(juce::MidiMessage::noteOff(1, e.n), (int)(off - t0));
+                }
+            } else {
             if (pedal && b % juce::jmax(1, per) == 0 && c < 5) {
                 midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
                 if (c < 4) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 40);
             }
             if (b % juce::jmax(1, per) == 0 && c < 4) for (int n : chords[c]) midi.addEvent(juce::MidiMessage::noteOn(1, n, (juce::uint8)90), 0);
             if (b % juce::jmax(1, per) == per - 8 && c < 4) for (int n : chords[c]) midi.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+            }
             buf.clear();
             proc.processBlock(buf, midi);
             midi.clear();

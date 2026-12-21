@@ -268,6 +268,82 @@ int main()
         }
         CHECK(bad == 0, "MIDI Learn on every parameter" + (bad ? ": not " + badNames : juce::String()));
     }
+    /* the grains that listen: each alone and all at once under fast two-hand playing: every grain on a note of the
+     * chord held (LIQUID: from one played note to another), all finite, no clicks, silence in the end; at 0 no grain */
+    {
+        auto run = [&](int which, float amt) {
+            struct R { int grains = 0, off = 0; double worst = 0.0, late = 0.0, peak = 0.0; bool fin = true; } r;
+            auto e = std::make_unique<gp::Engine>();
+            GpPianoData d;
+            e->g_init();
+            e->g_samples(d.blob.get(), d.size);
+            int k[gp::NK] = {};
+            for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[0][i];
+            auto p = gp::makeParams(k, 0, 90.0f);
+            p.body = 0.5f; p.mix = 0.0f; p.rmix = 0.0f; p.delay = 0.0f;
+            for (int i = 0; i < NXF; ++i) p.xf[i] = which < 0 || which == i ? amt : 0.0f;
+            e->g_params(&p);
+            const int ch[4][5] = { { 60, 63, 67, 70, 74 }, { 56, 60, 63, 67, 72 }, { 53, 56, 60, 63, 68 }, { 55, 58, 62, 65, 67 } };
+            const int bs[4] = { 36, 44, 41, 43 };
+            std::vector<float> x;
+            float buf[2 * 64];
+            const int s16 = 7350;
+            for (int t = 0; t < 44100 * 24; t += 64) {
+                const int st = t / s16, c = (st / 16) % 4;
+                const bool playing = st < 64;
+                if (playing && t % s16 < 64) {
+                    if (st % 16 == 0) { for (int n : ch[(c + 3) % 4]) e->g_note_off(n); e->g_note_off(bs[(c + 3) % 4]); }
+                    if (st % 4 == 0) e->g_note_on(bs[c], (float)bs[c], 0.8f);
+                    if (st % 2 == 0) for (int n : ch[c]) e->g_note_on(n, (float)n, 0.7f);
+                }
+                if (st == 64 && t % s16 < 64) { for (auto &q : ch) for (int n : q) e->g_note_off(n); for (int n : bs) e->g_note_off(n); }
+                std::vector<char> was(72);
+                for (int i = 0; i < 72; ++i) was[(size_t)i] = e->X.g[i].on && e->X.g[i].ph > 0.004f;
+                e->g_render(buf, 64, 1.0f);
+                for (int i = 0; i < 72; ++i) {
+                    const auto &g = e->X.g[i];
+                    if (!g.on || was[(size_t)i] || g.ph > 0.004f) continue;
+                    ++r.grains;
+                    if (std::abs(g.st0 - g.st1) > 1e-6f) continue;          /* (LIQUID: a slide) */
+                    /* which pitch: the reader's rate against each sample's root */
+                    bool ok = false;
+                    for (int q = 0; q < e->X.npc && !ok; ++q)
+                        for (int s = 0; s < e->smp_n && !ok; ++s) {
+                            if (e->smp_e[s].kind || e->smp_pcm + 2u * e->smp_e[s].off != g.d.d) continue;
+                            const float m = (float)e->smp_e[s].root + 12.0f * std::log2(g.st0 / e->smp_ratio);
+                            const float dd = std::fmod(m - e->X.pc[q] + 120.0f, 12.0f);
+                            ok = dd < 0.05f || dd > 11.95f;
+                        }
+                    if (!ok) ++r.off;
+                }
+                for (int i = 0; i < 64; ++i) {
+                    if (!std::isfinite(buf[2 * i]) || !std::isfinite(buf[2 * i + 1])) r.fin = false;
+                    x.push_back(buf[2 * i]);
+                    r.peak = std::max(r.peak, (double)std::abs(buf[2 * i]));
+                }
+            }
+            std::vector<double> d2(x.size(), 0.0);
+            for (size_t i = 2; i < x.size(); ++i) d2[i] = std::abs((double)x[i] - 2.0 * x[i - 1] + x[i - 2]);
+            for (size_t i = 220; i + 220 < d2.size(); ++i) {
+                if (d2[i] < 0.02 * r.peak) continue;
+                double s = 0.0;
+                for (size_t q = i - 220; q < i + 220; ++q) s += d2[q];
+                r.worst = std::max(r.worst, d2[i] / std::max(1e-5, (s - d2[i]) / 439.0));
+            }
+            for (size_t i = x.size() - 22050; i < x.size(); ++i) r.late = std::max(r.late, (double)std::abs(x[i]));
+            return r;
+        };
+        const char *nm[5] = { "PRISM", "LIQUID", "GHOSTS", "MIRROR", "AFTERGLOW" };
+        const auto none = run(-1, 0.0f);
+        CHECK(none.grains == 0, "the listening grains at 0: none");
+        for (int w = -1; w < 5; ++w) {
+            const auto r = run(w, 1.0f);
+            CHECK(r.fin && r.grains > 10 && r.off == 0 && r.worst < std::max(12.0, none.worst * 1.15),
+                  juce::String(w < 0 ? "all five" : nm[w]) + ": " + juce::String(r.grains) + " grains, " + juce::String(r.off) + " off the chord, click "
+                      + juce::String(r.worst, 1) + " (piano alone " + juce::String(none.worst, 1) + "), peak " + juce::String(r.peak, 2) + " (" + juce::String(none.peak, 2)
+                      + "), end " + juce::String(r.late, 4));
+        }
+    }
     /* RELEASE at its top: a second after letting go the note still rings */
     {
         GpProcessor p;
