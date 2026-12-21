@@ -8,9 +8,10 @@ layers (4, 8, 12, 16 of 16), stereo, 44,100 Hz, 16 bits, each levelled, cut to a
 a crossfaded loop at the end (the engine lets it fade on). The FM-1 mod has nine notes of layer 12, mono, 4 bits.
 Run: tools/make_piano.py PATH/TO/SalamanderGrandPiano/Samples  (needs ffmpeg and numpy).
 
+Then the mechanics' own sounds: the damper falling back on the strings (rel, one per note) and the pedal down and up.
 res/piano.flac: every sample one after the other. res/piano.idx (little-endian): "PNO2", the count, the rate, the
-channels (2); then per sample 16 bytes: root (MIDI), layer (0 = softest), 0, 0, its first frame in the FLAC, its
-length and the loop's start (frames). The plugin decodes the FLAC once and hands index + frames to g_samples."""
+channels (2); then per sample 16 bytes: root (MIDI), layer (0 = softest), kind (0 note, 1 damper, 2 pedal down,
+3 pedal up), 0, its first frame in the FLAC, its length and the loop's start (frames; a sound: its last). The plugin decodes the FLAC once and hands index + frames to g_samples."""
 import struct, subprocess, sys
 import numpy as np
 
@@ -50,6 +51,22 @@ def main(src):
             entries.append(struct.pack("<BBBBIII", root, li, 0, 0, off, n, lp))
             off += n
         print(f"{name}: {secs:.2f} s x {len(LAYERS)}")
+    def sound(path, root, kind, secs, peak):          # a one-shot, at a set peak, faded out at its end
+        nonlocal off
+        x = load(path)
+        n = min(len(x), int(secs * SR))
+        x = x[:n].copy()
+        x *= peak / max(1e-9, np.abs(x).max())
+        f = min(n // 4, int(0.05 * SR))
+        x[n - f:] *= np.linspace(1.0, 0.0, f)[:, None]
+        blobs.append(np.clip(np.round(x * 32767.0), -32768, 32767).astype("<i2"))
+        entries.append(struct.pack("<BBBBIII", root, 0, kind, 0, off, n, n - 1))
+        off += n
+    for k in range(len(NAMES)):
+        root = 21 + 3 * k
+        sound(f"{src}/rel{root - 20}.flac", root, 1, 1.0, 0.25)
+    sound(f"{src}/pedalD1.flac", 60, 2, 1.5, 0.3)
+    sound(f"{src}/pedalU1.flac", 60, 3, 0.7, 0.3)
     open("res/piano.idx", "wb").write(struct.pack("<4sIII", b"PNO2", len(entries), SR, 2) + b"".join(entries))
     pcm = np.concatenate(blobs).tobytes()
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(SR), "-ac", "2", "-i", "-",

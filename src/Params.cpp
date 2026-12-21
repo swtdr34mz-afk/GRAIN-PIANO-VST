@@ -7,10 +7,12 @@ using namespace gp;
 
 static const char *const X_NAME[NPARAM - NK] = {"Scale", "Root", "Keys", "Split", "Split Point", "Left Scale",
                                                 "Loop Length", "Quantize", "Click", "Tempo", "Memory Freeze", "Volume",
-                                                "Melt", "Flow", "Infinite", "Glow"};
+                                                "Melt", "Flow", "Infinite", "Glow",
+                                                "Tuning", "Body", "Strings", "Hammer", "Resonance", "Character"};
 static const char *const X_ID[NPARAM - NK] = {"scale", "root", "keys", "split", "split_point", "left_scale",
                                               "loop_length", "quantize", "click", "tempo", "memory_freeze", "volume",
-                                              "perform_melt", "perform_flow", "perform_infinite", "perform_glow"};
+                                              "perform_melt", "perform_flow", "perform_infinite", "perform_glow",
+                                              "tuning", "body", "strings", "hammer", "resonance", "character"};
 
 int listCount(int p)
 {
@@ -48,6 +50,9 @@ int defaultOf(int p)
     case X_TEMPO: return 120;
     case X_SPOINT: return 60;      /* C3 (MIDI 60), the standard split point */
     case X_VOLUME: return 80;
+    case X_BODY: return 50;        /* as recorded */
+    case X_RESON: return 30;
+    case X_CHAR: return 20;
     default: return 0;
     }
 }
@@ -98,6 +103,10 @@ juce::String valueText(int p, int v, int preset)
     case X_CLICK: return CLICK_NAME[v];
     case X_TEMPO: return juce::String(v) + " BPM";
     case X_MEMORY: return v ? "ON" : "OFF";
+    case X_BODY: return (v < 40 ? "UPRIGHT " : v <= 60 ? "GRAND " : "CONCERT ") + juce::String(v);
+    case X_STRINGS: return (v <= 15 ? "STEEL " : v <= 65 ? "BRONZE " : "GLASS ") + juce::String(v);
+    case X_HAMMER: return (v <= 25 ? "FELT " : v <= 70 ? "WOOD " : "METAL ") + juce::String(v);
+    case X_TUNE: return (v == 0 ? juce::String("CLEAN") : v < 60 ? "AGED " + juce::String(v) : "HONKY " + juce::String(v));
     case X_VOLUME: return v == 0 ? juce::String("-inf dB") : juce::String(juce::Decibels::gainToDecibels((float)v / 80.0f), 1) + " dB";
     default: return juce::String(v);
     }

@@ -115,7 +115,7 @@ bool GpProcessor::savePresetFile(const juce::File &f)
     x.setAttribute("macros", program.load());
     for (int k = 0; k < gp::NK; ++k)
         if (gpx::exists(k)) x.setAttribute(gpx::paramId(k), value(k));
-    for (int k = gpx::X_W1; k <= gpx::X_W4; ++k) x.setAttribute(gpx::paramId(k), value(k));
+    for (int k = gpx::X_W1; k <= gpx::X_CHAR; ++k) x.setAttribute(gpx::paramId(k), value(k));
     if (!x.writeTo(f)) return false;
     const juce::SpinLock::ScopedLockType l(nameLock);
     fileName = f.getFileNameWithoutExtension().toUpperCase();
@@ -129,7 +129,7 @@ bool GpProcessor::loadPresetFile(const juce::File &f)
     program.store(juce::jlimit(0, NPRESET - 1, x->getIntAttribute("macros", 0)));
     for (int k = 0; k < gp::NK; ++k)
         if (gpx::exists(k)) setValue(k, x->getIntAttribute(gpx::paramId(k), gpx::defaultOf(k)));
-    for (int k = gpx::X_W1; k <= gpx::X_W4; ++k) setValue(k, x->getIntAttribute(gpx::paramId(k), 0));
+    for (int k = gpx::X_W1; k <= gpx::X_CHAR; ++k) setValue(k, x->getIntAttribute(gpx::paramId(k), gpx::defaultOf(k)));
     const juce::SpinLock::ScopedLockType l(nameLock);
     fileName = f.getFileNameWithoutExtension().toUpperCase();
     return true;
@@ -146,7 +146,7 @@ void GpProcessor::applyParams(bool force)
         if (v == sent[(size_t)p]) continue;
         if (p == X_MEMORY && sent[(size_t)p] != -1000) eng->g_memory(v);
         sent[(size_t)p] = v;
-        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_W4)) knobs = true;
+        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_CHAR)) knobs = true;
         if (p == X_LEN || p == X_QUANT || p == X_CLICK) loop = true;
     }
     if (program.load() != sentProgram) { sentProgram = program.load(); knobs = true; }   /* (another preset's macros) */
@@ -162,6 +162,9 @@ void GpProcessor::applyParams(bool force)
             gpar.sn = (uint8_t)std::min(13, (int)sc.n); gpar.sper = sc.period; gpar.sbase = base;
             for (int i = 0; i < gpar.sn; ++i) gpar.sc[i] = sc.c[i];
         }
+        gpar.tune = (float)sent[X_TUNE] * 0.01f; gpar.body = (float)sent[X_BODY] * 0.01f;
+        gpar.strings = (float)sent[X_STRINGS] * 0.01f; gpar.hammer = (float)sent[X_HAMMER] * 0.01f;
+        gpar.reson = (float)sent[X_RESON] * 0.01f; gpar.chr = (float)sent[X_CHAR] * 0.01f;
         eng->g_params(&gpar);
     }
     if (loop)
@@ -272,14 +275,16 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
         else if (msg.isChannelPressure()) {
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on) eng->g_press(n, (float)msg.getChannelPressureValue() / 127.0f);
-        } else if (msg.isSustainPedalOn()) sustain = true;
+        } else if (msg.isSustainPedalOn()) { sustain = true; eng->g_pedal(1); }
         else if (msg.isSustainPedalOff()) {
             sustain = false;
+            eng->g_pedal(0);
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on && held[(size_t)n].sustained) { held[(size_t)n] = Held{}; eng->g_note_off(n); }
         } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
             for (auto &h : held) h = Held{};
             sustain = false;
+            eng->g_pedal(0);
             eng->g_all_off();
         }
     }

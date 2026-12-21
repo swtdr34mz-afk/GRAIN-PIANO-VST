@@ -36,6 +36,10 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
     /* (plugin) the SCALE the keys play in: the HALO's and SPRAY's intervals land on its steps. sn 0: as they are */
     uint8_t sn;
     float sper, sbase, sc[13];          /* its period and steps (cents), its root (MIDI) */
+    /* (plugin) INSTRUMENT, each 0..1: TUNING (perfect .. old, honky-tonk), BODY (an upright
+    * .. a concert grand, 0.5 as recorded), STRINGS (steel .. bronze .. glass), HAMMER (as recorded .. wood .. metal),
+     * RESONANCE (the strings ringing along, the dampers' and the pedal's sounds), CHARACTER (each key its own) */
+    float tune, body, strings, hammer, reson, chr;
 } gparams_t;
 
 void g_init(void);
@@ -65,6 +69,7 @@ int g_seq_event(int i, float *where, int *kind, float *pitch);
 uint32_t g_seq_fired(void);             /* notes the loop has played back since the start (the host's checks) */
 void g_all_off(void);                   /* every note released (they fade) */
 void g_panic(void);                     /* silence now */
+void g_pedal(int down);                 /* (plugin) the sustain pedal: the strings ring along, its sound */
 void g_render(float *lr, uint32_t n, float gain);   /* (the plugin: floats, -1..1 at gain 1) */
 void g_shed(void);                      /* the render ran late: fewer grains for a while (audio interrupt) */
 
