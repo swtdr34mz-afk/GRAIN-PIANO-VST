@@ -170,12 +170,17 @@ int main()
         /* every knob has a name, sits inside the panel, and none overlaps another */
         auto &panel = ed->getPanel();
         bool inside = true, apart = true;
-        for (auto *k : panel.knobs) {
-            if (!panel.getLocalBounds().contains(k->getBounds())) inside = false;
-            for (auto *o : panel.knobs)
-                if (o != k && o->getBounds().reduced(4).intersects(k->getBounds().reduced(4))) apart = false;
+        for (int pg = 0; pg < 12; ++pg) {             /* every page: its light columns inside the panel, none on another */
+            panel.showPage(pg);
+            for (auto *k : panel.knobs) {
+                if (!k->isVisible()) continue;
+                if (!panel.getLocalBounds().contains(k->getBounds())) inside = false;
+                for (auto *o : panel.knobs)
+                    if (o != k && o->isVisible() && o->getBounds().reduced(2).intersects(k->getBounds().reduced(2))) apart = false;
+            }
         }
-        CHECK(inside && apart, "knobs inside the panel, none on another");
+        CHECK(inside && apart, "every page: light columns inside the panel, none on another");
+        panel.showPage(0);
         ed.reset();
     }
     std::cout << (fails ? "FAILED " + std::to_string(fails) : std::string("all good")) << "\n";

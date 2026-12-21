@@ -52,10 +52,12 @@ int main(int argc, char **argv)
         return 0;
     }
     if (lit) playChord(proc, { 48, 55, 64, 71 }, 120, false);
+    if (lit) { proc.setValue(gp::K_M1, 45); proc.setValue(gp::K_M2, 25); }
     GpEditor ed(proc);
     auto &panel = ed.getPanel();
     panel.setTransform({});
-    for (int i = 0; i < (lit ? 40 : 1); ++i) {
+    if (auto *pg = std::getenv("GP_PAGE")) panel.showPage(juce::String(pg).getIntValue());
+    for (int i = 0; i < (lit ? 90 : 1); ++i) {
         if (lit) playChord(proc, {}, 2, false);
         panel.refresh();
     }

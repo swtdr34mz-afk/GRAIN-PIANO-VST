@@ -20,7 +20,7 @@ constexpr float SWEEP = 0.75f * PI;              /* a knob's ring: -135 .. +135 
 /* the SWTD look (as in D4WN): night, plain dark panels, recessed wells, hairlines; one light colour, cyan */
 const Colour BG(0xff05080c), COAT(0xff0b1015), COAT_HI(0xff111820), WELL(0xff070a0e), LINE(0xff18222b), LINE_HI(0xff243039);
 const Colour TEXT(0xffe9eef0), DIM(0xff6f7882), GLOW(0xff00d4ff);
-const R2 DISPLAY(250.0f, 84.0f, 780.0f, 250.0f);
+const R2 DISPLAY(30.0f, 76.0f, 1220.0f, 296.0f);
 
 inline juce::uint32 hashU(juce::uint32 x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
 inline float hashF(juce::uint32 x) { return (float)(hashU(x) & 0xffffff) / 16777216.0f; }
@@ -213,45 +213,123 @@ bool Control::hostMenu(const juce::MouseEvent &e)
     return true;
 }
 
-/* ------------------------------------------------------------------------------------------- knob --- */
-bool Knob::hitTest(int x, int y)
+/* ------------------------------------------------------------------------------------ light column --- */
+R2 Light::tube() const
 {
-    const float cx = (float)getWidth() * 0.5f, cy = d * 0.5f + 12.0f;
-    return std::hypot((float)x - cx, (float)y - cy) < d * 0.62f || y > (int)(d + 14.0f);
+    const float top = big ? 40.0f : 36.0f;
+    return { (float)getWidth() * 0.5f - tubeW * 0.5f, top, tubeW, (float)getHeight() - top - 30.0f };
 }
-void Knob::paint(juce::Graphics &g)
+int Light::cellAt(float y) const
 {
-    const P2 c((float)getWidth() * 0.5f, d * 0.5f + 12.0f);
-    ringKnob(g, c, d, norm(), variant);
-    /* its value under it */
-    const R2 vr(0.0f, d + 17.0f, (float)getWidth(), 15.0f);
-    g.setColour(hover || dragging ? TEXT : DIM.interpolatedWith(TEXT, 0.35f));
-    fitText(g, shownText, vr, mono(12.0f));
+    const auto t = tube();
+    const int n = gpx::listCount(param);
+    return juce::jlimit(0, n - 1, (int)((t.getBottom() - y) / t.getHeight() * (float)n));
 }
-void Knob::mouseDown(const juce::MouseEvent &e)
+void Light::step()
+{
+    const float v = norm();
+    const auto t = tube();
+    for (auto &m : motes) { m.y -= m.v; m.life -= 0.006f; }
+    motes.erase(std::remove_if(motes.begin(), motes.end(), [&](const Mote &m) { return m.life <= 0.0f || m.y < t.getBottom() - v * t.getHeight(); }), motes.end());
+    auto rnd = [this] { rng = rng * 1664525u + 1013904223u; return (float)(rng >> 8) / 16777216.0f; };
+    if (v > 0.0f && rnd() < 0.2f + 1.2f * v && motes.size() < 60)
+        motes.push_back({ t.getX() + 4.0f + rnd() * (t.getWidth() - 8.0f), t.getBottom() - 2.0f, 0.4f + 1.2f * rnd(), 1.0f });
+    if (!motes.empty() || v > 0.0f) repaint(t.expanded(12.0f).toNearestInt());
+}
+void Light::paint(juce::Graphics &g)
+{
+    const float v = norm();
+    const auto t = tube();
+    const float rad = juce::jmin(10.0f, tubeW * 0.22f);
+    const bool list = gpx::isList(param);
+    const int n = list ? gpx::listCount(param) : 0;
+    /* the value above it, its name below */
+    glowText(g, shownText, R2(0.0f, 2.0f, (float)getWidth(), big ? 30.0f : 26.0f), juce::Justification::centred, big ? 22.0f : 18.0f,
+             hover || dragging ? Colour(0xff7ff0ff) : GLOW);
+    g.setColour(hover || dragging ? TEXT : TEXT.withAlpha(0.78f));
+    fitText(g, label, R2(0.0f, t.getBottom() + 8.0f, (float)getWidth(), 18.0f), font(big ? 15.0f : 14.0f));
+    /* the glass tube */
+    g.setColour(WELL);
+    g.fillRoundedRectangle(t, rad);
+    g.setGradientFill(juce::ColourGradient(Colour(0x70000000), t.getX(), t.getY(), juce::Colours::transparentBlack, t.getX(), t.getY() + 10.0f, false));
+    g.fillRoundedRectangle(t, rad);
+    const Colour l = lampTint(GLOW, variant, 0).withMultipliedBrightness(0.92f + 0.1f * breath);
+    if (list) {
+        /* cells: the chosen one full of light, the others a faint line */
+        const int sel = juce::roundToInt(v * (float)(n - 1));
+        const float ch = t.getHeight() / (float)n;
+        for (int i = 0; i < n; ++i) {
+            const R2 c(t.getX() + 3.0f, t.getBottom() - ch * (float)(i + 1) + 1.5f, t.getWidth() - 6.0f, ch - 3.0f);
+            if (i == sel) {
+                for (auto [e, a] : { std::pair<float, float>{ 6.0f, 0.06f }, { 3.0f, 0.12f } }) { g.setColour(l.withAlpha(a)); g.fillRoundedRectangle(c.expanded(e), 3.0f + e); }
+                g.setGradientFill(juce::ColourGradient(l.interpolatedWith(juce::Colours::white, 0.35f), c.getCentreX(), c.getCentreY(), l.withAlpha(0.55f), c.getX(), c.getY(), true));
+                g.fillRoundedRectangle(c, 3.0f);
+            } else {
+                g.setColour(LINE_HI.withAlpha(0.7f));
+                g.fillRoundedRectangle(c.withSizeKeepingCentre(c.getWidth() * 0.5f, juce::jmin(3.0f, c.getHeight())), 1.5f);
+            }
+        }
+    } else if (v > 0.0f) {
+        /* the light: a beam from the floor to the value, its halo, a hot edge on top, motes rising in it */
+        const float y = t.getBottom() - v * t.getHeight();
+        const R2 beam(t.getX(), y, t.getWidth(), t.getBottom() - y);
+        for (auto [e, a] : { std::pair<float, float>{ 9.0f, 0.04f }, { 5.0f, 0.07f }, { 2.0f, 0.1f } }) {
+            g.setColour(l.withAlpha(a));
+            g.fillRoundedRectangle(beam.expanded(e, 0.0f).withTrimmedTop(-e * 0.5f), rad + e);
+        }
+        juce::ColourGradient gr(l.interpolatedWith(juce::Colours::white, 0.25f).withAlpha(0.85f), t.getCentreX(), y, l.withAlpha(0.18f), t.getCentreX(), t.getBottom(), false);
+        g.setGradientFill(gr);
+        g.fillRoundedRectangle(beam.reduced(2.0f, 0.0f), rad * 0.8f);
+        g.setColour(l.interpolatedWith(juce::Colours::white, 0.5f).withAlpha(0.35f));   /* the core */
+        g.fillRect(t.getCentreX() - 1.0f, y + 3.0f, 2.0f, t.getBottom() - y - 6.0f);
+        g.setColour(Colour(0x22000000));                                                    /* the LEDs behind, as fine lines */
+        for (float yy = t.getBottom() - 3.0f; yy > y + 4.0f; yy -= 3.0f) g.fillRect(t.getX() + 2.0f, yy, t.getWidth() - 4.0f, 0.7f);
+        for (auto &m : motes) {
+            g.setColour(Colour(0xffeafcff).withAlpha(juce::jlimit(0.0f, 1.0f, m.life) * 0.8f));
+            g.fillEllipse(m.x - 1.0f, m.y - 1.0f, 2.0f, 2.0f);
+        }
+        g.setColour(Colour(0xffeafcff));
+        g.fillRoundedRectangle(t.getX() + 2.0f, y - 1.0f, t.getWidth() - 4.0f, 2.5f, 1.2f);
+        g.setColour(l.withAlpha(0.35f));
+        g.fillRoundedRectangle(t.getX() - 2.0f, y - 3.0f, t.getWidth() + 4.0f, 6.5f, 3.0f);
+    }
+    /* the scale: fine marks beside the tube */
+    if (!list)
+        for (int i = 0; i <= 10; ++i) {
+            const float yy = t.getBottom() - t.getHeight() * (float)i / 10.0f;
+            g.setColour(LINE_HI.withAlpha(i % 5 == 0 ? 1.0f : 0.6f));
+            g.fillRect(t.getRight() + 5.0f, yy - 0.5f, i % 5 == 0 ? 7.0f : 4.0f, 1.0f);
+        }
+    g.setColour(Colour(0x0dffffff));
+    g.drawRoundedRectangle(t.reduced(0.5f), rad, 1.0f);
+    g.setGradientFill(juce::ColourGradient(Colour(0x12ffffff), t.getX(), t.getY(), juce::Colours::transparentWhite, t.getX() + t.getWidth() * 0.6f, t.getY(), false));
+    g.fillRoundedRectangle(t.withWidth(t.getWidth() * 0.35f).reduced(2.0f), rad * 0.6f);   /* the glass's sheen down one side */
+    dust(g, t, variant, 0.7f);
+}
+void Light::mouseDown(const juce::MouseEvent &e)
 {
     if (hostMenu(e)) return;
-    startV = (float)value();
     dragging = true;
+    startV = (float)value();
     swtd::gestureBegin(panel.proc.param(param));
+    if (gpx::isList(param) && tube().expanded(8.0f).contains(e.position)) setValue(cellAt(e.position.y));
 }
-void Knob::mouseDrag(const juce::MouseEvent &e)
+void Light::mouseDrag(const juce::MouseEvent &e)
 {
     if (menuClick || e.mods.isPopupMenu()) return;
+    if (gpx::isList(param)) { setValue(cellAt(e.position.y)); return; }
     const float range = (float)(gpx::maxOf(param) - gpx::minOf(param));
-    float sens = e.mods.isShiftDown() ? 900.0f : 220.0f;
-    if (gpx::isList(param)) sens = juce::jmax(60.0f, 22.0f * range);
-    const float y = (float)(-e.getDistanceFromDragStartY() + e.getDistanceFromDragStartX() * 0.25f);
-    setValue(juce::roundToInt(startV + y / sens * range));
+    const float travel = tube().getHeight() * (e.mods.isShiftDown() ? 4.0f : 1.0f);
+    setValue(juce::roundToInt(startV - (float)e.getDistanceFromDragStartY() / travel * range));
 }
-void Knob::mouseUp(const juce::MouseEvent &)
+void Light::mouseUp(const juce::MouseEvent &)
 {
     dragging = false;
     if (!menuClick) swtd::gestureEnd(panel.proc.param(param));
     menuClick = false;
     repaint();
 }
-void Knob::mouseDoubleClick(const juce::MouseEvent &e)
+void Light::mouseDoubleClick(const juce::MouseEvent &e)
 {
     if (e.mods.isPopupMenu()) return;
     auto *p = panel.proc.param(param);
@@ -259,7 +337,7 @@ void Knob::mouseDoubleClick(const juce::MouseEvent &e)
     setValue(param < gp::NK ? gp::PRESET_K[panel.proc.program.load() % NPRESET][param] : gpx::defaultOf(param));
     swtd::gestureEnd(p);
 }
-void Knob::mouseWheelMove(const juce::MouseEvent &, const juce::MouseWheelDetails &w)
+void Light::mouseWheelMove(const juce::MouseEvent &, const juce::MouseWheelDetails &w)
 {
     const int st = swtd::wheelSteps(this, w);
     if (st == 0) return;
@@ -428,13 +506,12 @@ Panel::Panel(GpProcessor &p) : proc(p), cloud(p)
 }
 Panel::~Panel() { stopTimer(); }
 
-Knob *Panel::knob(int param, P2 c, float d, const juce::String &label)
+Light *Panel::light(int param, R2 r, float tubeW, const juce::String &label)
 {
-    auto k = std::make_unique<Knob>(*this, param, d, (juce::uint32)(param * 7 + 3));
-    const float w = d < 60.0f ? 78.0f : 150.0f;
-    k->setBounds(R2(c.x - w * 0.5f, c.y - d * 0.5f - 12.0f, w, d + 36.0f).toNearestInt());
+    auto k = std::make_unique<Light>(*this, param, tubeW, (juce::uint32)(param * 7 + 3));
+    k->setBounds(r.toNearestInt());
     k->setName(label);
-    labels.push_back({ label, { c.x, c.y - d * 0.5f - 22.0f }, d < 60.0f ? 13.0f : 14.0f, false });
+    k->label = label;
     auto *raw = k.get();
     addAndMakeVisible(*raw);
     knobs.push_back(raw);
@@ -453,26 +530,48 @@ CapButton *Panel::button(const juce::String &t, R2 r, juce::uint32 v)
     return raw;
 }
 
+namespace {
+/* the FM-1's pages, as tabs; each a few light columns */
+struct PageDef { const char *name; std::vector<std::pair<int, const char *>> k; };
+const std::vector<PageDef> &pages()
+{
+    using namespace gp;
+    static const std::vector<PageDef> P = {
+        { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { gpx::X_VOLUME, "VOLUME" } } },
+        { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" } } },
+        { "ENVELOPE", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_PEDAL, "PEDAL" }, { K_FREEZE, "FREEZE" } } },
+        { "MOVEMENT", { { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } },
+        { "ROOM", { { K_RSIZE, "ROOM" }, { K_RMIX, "REVERB" }, { K_DELAY, "DELAY" }, { K_FELT, "FELT" } } },
+        { "MAGIC", { { K_REV, "REVERSE" }, { K_HALO, "HALO" }, { K_HAMT, "HALO MIX" }, { K_WIDTH, "WIDTH" } } },
+        { "TEXTURE", { { K_TEX, "TEXTURE" }, { K_TLEV, "LEVEL" }, { K_TCHAR, "CHAR" }, { K_TREACT, "REACT" } } },
+        { "TOUCH", { { K_PRESS, "PRESSURE" }, { K_PAMT, "AMOUNT" }, { K_MLEV, "MEMORY" }, { K_MSCAN, "WANDER" } } },
+        { "PULSE", { { K_PULSE, "PULSE" }, { K_SWING, "SWING" }, { K_PUMP, "PUMP" } } },
+        { "LOOP", { { gpx::X_LEN, "LENGTH" }, { gpx::X_QUANT, "QUANTIZE" }, { gpx::X_CLICK, "CLICK" }, { gpx::X_TEMPO, "TEMPO" } } },
+        { "SCALE", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" } } },
+        { "SPLIT", { { gpx::X_SOCT, "SPLIT" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
+    };
+    return P;
+}
+const R2 PAGE(30.0f, 438.0f, 976.0f, 334.0f), MACROS(1022.0f, 392.0f, 228.0f, 380.0f), TABS(30.0f, 392.0f, 976.0f, 36.0f);
+}
+
 void Panel::build()
 {
     using namespace gp;
     addAndMakeVisible(cloud);
     cloud.setBounds(DISPLAY.toNearestInt());
-    /* the macros either side of the cloud */
-    knob(K_M1, { 140.0f, 212.0f }, 96.0f, "MACRO 1");
-    knob(K_M2, { 1140.0f, 212.0f }, 96.0f, "MACRO 2");
-
-    /* under the cloud: the preset, MEMORY, the LOOP */
-    const float by = DISPLAY.getBottom() + 14.0f, bh = 34.0f;
-    auto *prev = button(juce::String::fromUTF8("\u25c0"), { DISPLAY.getX(), by, 44.0f, bh }, 1);
+    /* the head: the preset, MEMORY, the LOOP */
+    const float by = 18.0f, bh = 36.0f;
+    float x = 380.0f;
+    auto *prev = button(juce::String::fromUTF8("\u25c0"), { x, by, 44.0f, bh }, 1);
     prev->setName("PRESETS");
     prev->onPress = [this](const juce::MouseEvent &) { proc.setCurrentProgram((proc.program.load() + NPRESET - 1) % NPRESET); };
-    auto *next = button(juce::String::fromUTF8("\u25b6"), { DISPLAY.getX() + 50.0f, by, 44.0f, bh }, 2);
+    auto *next = button(juce::String::fromUTF8("\u25b6"), { x + 48.0f, by, 44.0f, bh }, 2);
     next->setName("PRESETS");
     next->onPress = [this](const juce::MouseEvent &) { proc.setCurrentProgram((proc.program.load() + 1) % NPRESET); };
-    button("PRESETS", { DISPLAY.getX() + 100.0f, by, 96.0f, bh }, 3)->onPress = [this](const juce::MouseEvent &) { showPresetMenu(); };
-    button("SAVE", { DISPLAY.getX() + 202.0f, by, 74.0f, bh }, 4)->onPress = [this](const juce::MouseEvent &) { savePreset(); };
-    auto *mem = button("MEMORY", { DISPLAY.getCentreX() - 30.0f, by, 104.0f, bh }, 5);
+    button("PRESETS", { x + 98.0f, by, 100.0f, bh }, 3)->onPress = [this](const juce::MouseEvent &) { showPresetMenu(); };
+    button("SAVE", { x + 202.0f, by, 70.0f, bh }, 4)->onPress = [this](const juce::MouseEvent &) { savePreset(); };
+    auto *mem = button("MEMORY", { x + 300.0f, by, 100.0f, bh }, 5);
     mem->setName("MEMORY FREEZE");
     mem->lit = [this] { return proc.value(gpx::X_MEMORY) ? 1.0f : 0.0f; };
     mem->onPress = [this](const juce::MouseEvent &) {
@@ -481,63 +580,63 @@ void Panel::build()
         p->setValueNotifyingHost(proc.value(gpx::X_MEMORY) ? 0.0f : 1.0f);
         swtd::gestureEnd(p);
     };
-    const float rx = DISPLAY.getRight();
-    auto *clr = button("CLEAR", { rx - 80.0f, by, 80.0f, bh }, 6);
-    clr->onPress = [this](const juce::MouseEvent &) { proc.loopClear(); };
-    auto *rec = button("REC", { rx - 160.0f, by, 74.0f, bh }, 7);
-    rec->onPress = [this](const juce::MouseEvent &) { proc.loopRec(); };
-    rec->lit = [this] { GpProcessor::View v; proc.view(v); return v.loopRec == 2 ? 1.0f : v.loopRec == 1 ? ((juce::Time::getMillisecondCounter() / 250u) & 1u ? 1.0f : 0.2f) : 0.0f; };
-    auto *play = button("PLAY", { rx - 240.0f, by, 74.0f, bh }, 8);
+    x = 830.0f;
+    auto *play = button("PLAY", { x, by, 74.0f, bh }, 8);
     play->onPress = [this](const juce::MouseEvent &) { proc.loopPlay(); };
     play->lit = [this] { GpProcessor::View v; proc.view(v); return v.loopPlay ? 1.0f : 0.0f; };
+    auto *rec = button("REC", { x + 78.0f, by, 66.0f, bh }, 7);
+    rec->onPress = [this](const juce::MouseEvent &) { proc.loopRec(); };
+    rec->lit = [this] { GpProcessor::View v; proc.view(v); return v.loopRec == 2 ? 1.0f : v.loopRec == 1 ? ((juce::Time::getMillisecondCounter() / 250u) & 1u ? 1.0f : 0.2f) : 0.0f; };
+    button("CLEAR", { x + 148.0f, by, 76.0f, bh }, 6)->onPress = [this](const juce::MouseEvent &) { proc.loopClear(); };
 
-    /* the FM-1's pages as sections, three rows */
-    struct Sec { const char *name; std::vector<std::pair<int, const char *>> k; };
-    const std::vector<std::vector<Sec>> rows = {
-        { { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" } } },
-          { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" } } },
-          { "ENVELOPE", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_PEDAL, "PEDAL" }, { K_FREEZE, "FREEZE" } } },
-          { "MOVEMENT", { { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } } },
-        { { "ROOM", { { K_RSIZE, "ROOM" }, { K_RMIX, "REVERB" }, { K_DELAY, "DELAY" }, { K_FELT, "FELT" } } },
-          { "MAGIC", { { K_REV, "REVERSE" }, { K_HALO, "HALO" }, { K_HAMT, "HALO MIX" }, { K_WIDTH, "WIDTH" } } },
-          { "TEXTURE", { { K_TEX, "TEXTURE" }, { K_TLEV, "LEVEL" }, { K_TCHAR, "CHAR" }, { K_TREACT, "REACT" } } },
-          { "TOUCH & MEMORY", { { K_PRESS, "PRESSURE" }, { K_PAMT, "AMOUNT" }, { K_MLEV, "MEMORY" }, { K_MSCAN, "WANDER" } } } },
-        { { "PULSE", { { K_PULSE, "PULSE" }, { K_SWING, "SWING" }, { K_PUMP, "PUMP" } } },
-          { "LOOP", { { gpx::X_LEN, "LENGTH" }, { gpx::X_QUANT, "QUANTIZE" }, { gpx::X_CLICK, "CLICK" }, { gpx::X_TEMPO, "TEMPO" } } },
-          { "SCALE", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" } } },
-          { "SPLIT", { { gpx::X_SOCT, "SPLIT" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
-          { "OUTPUT", { { gpx::X_VOLUME, "VOLUME" } } } },
-    };
-    const float x0 = 30.0f, x1 = (float)W - 30.0f, gap = 22.0f, rowH = 146.0f;
-    float y = 408.0f;
-    for (auto &row : rows) {
-        int n = 0;
-        for (auto &s : row) n += (int)s.k.size();
-        const float slot = (x1 - x0 - gap * (float)(row.size() - 1)) / (float)n;
-        float x = x0;
-        for (auto &s : row) {
-            const float w = slot * (float)s.k.size();
-            const R2 area(x, y, w, rowH - 8.0f);
-            sections.push_back({ s.name, area });
-            labels.push_back({ s.name, { area.getCentreX(), y + 12.0f }, 12.0f, true });
-            for (size_t i = 0; i < s.k.size(); ++i)
-                knob(s.k[i].first, { x + slot * ((float)i + 0.5f), y + 80.0f }, 44.0f, s.k[i].second);
-            x += w + gap;
-        }
-        y += rowH;
+    /* the macros: always at hand */
+    for (int m = 0; m < 2; ++m) {
+        auto *l = light(K_M1 + m, R2(MACROS.getX() + 14.0f + (float)m * 104.0f, MACROS.getY() + 34.0f, 96.0f, MACROS.getHeight() - 44.0f), 58.0f,
+                        m == 0 ? "MACRO 1" : "MACRO 2");
+        l->big = true;
     }
+    /* the pages: tabs, and each page's columns (only the chosen page's are shown) */
+    const auto &P = pages();
+    const float tw = TABS.getWidth() / (float)P.size();
+    for (size_t i = 0; i < P.size(); ++i) {
+        auto *t = button(P[i].name, R2(TABS.getX() + tw * (float)i, TABS.getY(), tw, TABS.getHeight()), 40u + (juce::uint32)i);
+        t->setName("PAGE " + juce::String(P[i].name));
+        t->lit = [this, i] { return page == (int)i ? 1.0f : 0.0f; };
+        t->onPress = [this, i](const juce::MouseEvent &) { showPage((int)i); };
+        tabs.push_back(t);
+        const int n = (int)P[i].k.size();
+        const float slot = (PAGE.getWidth() - 40.0f) / 4.0f, x0 = PAGE.getCentreX() - slot * (float)n * 0.5f;
+        for (int j = 0; j < n; ++j) {
+            auto *l = light(P[i].k[(size_t)j].first, R2(x0 + slot * (float)j, PAGE.getY() + 14.0f, slot, PAGE.getHeight() - 22.0f), 64.0f,
+                            P[i].k[(size_t)j].second);
+            l->getProperties().set("page", (int)i);
+        }
+    }
+    sections.push_back({ "PAGE", PAGE });
+    sections.push_back({ "MACROS", MACROS });
+    showPage(0);
+}
+
+void Panel::showPage(int p)
+{
+    page = juce::jlimit(0, (int)pages().size() - 1, p);
+    for (auto *l : knobs)
+        if (l->getProperties().contains("page")) l->setVisible((int)l->getProperties()["page"] == page);
+    for (auto *t : tabs) t->repaint();
 }
 
 void Panel::timerCallback()
 {
     const int prog = proc.program.load();
+    breath = 0.5f + 0.5f * std::sin((float)(juce::Time::getMillisecondCounter() % 6000u) / 6000.0f * 2.0f * PI);
     for (auto *k : knobs) {
-        const juce::String t = gpx::valueText(k->index(), k->value(), prog);
+        if (!k->isVisible()) continue;
         const juce::String shown = (k->index() == gp::K_M1 || k->index() == gp::K_M2)
-                                       ? juce::String(gp::MACRO[prog % NPRESET][k->index() - gp::K_M1].name) + "  " + juce::String(k->value())
-                                       : t;
+                                       ? juce::String(gp::MACRO[prog % NPRESET][k->index() - gp::K_M1].name) + " " + juce::String(k->value())
+                                       : gpx::valueText(k->index(), k->value(), prog);
         const float n = k->norm();
         if (shown != k->shownText || std::abs(n - k->shownNorm) > 1e-4f) { k->shownText = shown; k->shownNorm = n; k->repaint(); }
+        k->step();
     }
     for (auto *b : buttons)
         if (b->lit && std::abs(b->lit() - b->shown) > 0.01f) b->repaint();
@@ -545,7 +644,6 @@ void Panel::timerCallback()
     cloud.macro1 = gp::MACRO[prog % NPRESET][0].name;
     cloud.macro2 = gp::MACRO[prog % NPRESET][1].name;
     cloud.step();
-    breath = 0.5f + 0.5f * std::sin((float)(juce::Time::getMillisecondCounter() % 6000u) / 6000.0f * 2.0f * PI);
 }
 
 void Panel::paint(juce::Graphics &g)
@@ -559,42 +657,28 @@ void Panel::paint(juce::Graphics &g)
             bg.fillAll(BG);
             /* the head: the name, the maker */
             bg.setColour(TEXT);
-            fitText(bg, "GRAIN PIANO", R2(36.0f, 20.0f, 360.0f, 40.0f), mono(34.0f), juce::Justification::centredLeft);
+            fitText(bg, "GRAIN PIANO", R2(32.0f, 12.0f, 300.0f, 40.0f), mono(32.0f), juce::Justification::centredLeft);
             bg.setColour(GLOW);
-            bg.fillRect(38.0f, 60.0f, 46.0f, 2.0f);
+            bg.fillRect(34.0f, 52.0f, 46.0f, 2.0f);
             bg.setColour(DIM);
-            fitText(bg, "GRANULAR GRAND", R2(96.0f, 54.0f, 200.0f, 14.0f), font(12.0f), juce::Justification::centredLeft);
-            /* the cloud's frame, the macros' panels */
-            for (auto rr : { DISPLAY.expanded(8.0f), R2(30.0f, 84.0f, 205.0f, 250.0f), R2((float)W - 235.0f, 84.0f, 205.0f, 250.0f) }) {
+            fitText(bg, "GRANULAR GRAND", R2(90.0f, 46.0f, 200.0f, 14.0f), font(12.0f), juce::Justification::centredLeft);
+            /* the cloud's frame, the page's and the macros' panels */
+            for (auto rr : { DISPLAY.expanded(8.0f), PAGE, MACROS }) {
                 bg.setColour(COAT);
                 bg.fillRoundedRectangle(rr, 4.0f);
                 bg.setColour(LINE);
                 bg.drawRoundedRectangle(rr.reduced(0.5f), 4.0f, 1.0f);
-                dust(bg, rr, (juce::uint32)(rr.getX() * 7.0f), 1.0f);
+                dust(bg, rr, (juce::uint32)(rr.getX() * 7.0f + rr.getY()), 1.0f);
             }
-            /* the sections: plain dark panels, their names */
-            for (auto &sc : sections) {
-                bg.setColour(COAT);
-                bg.fillRoundedRectangle(sc.area, 4.0f);
-                bg.setColour(LINE);
-                bg.drawRoundedRectangle(sc.area.reduced(0.5f), 4.0f, 1.0f);
-                dust(bg, sc.area, (juce::uint32)(sc.area.getX() * 13.0f + sc.area.getY()), 0.8f);
-                bg.setColour(GLOW.withAlpha(0.85f));
-                fitText(bg, sc.name, R2(sc.area.getX() + 12.0f, sc.area.getY() + 6.0f, sc.area.getWidth() - 24.0f, 16.0f), font(12.5f),
-                        juce::Justification::centredLeft);
-                bg.setColour(GLOW.withAlpha(0.22f));
-                bg.fillRect(sc.area.getX() + 12.0f, sc.area.getY() + 23.0f, sc.area.getWidth() - 24.0f, 1.0f);
-            }
-            for (auto &l : labels) {
-                if (l.title) continue;
-                bg.setColour(TEXT.withAlpha(0.88f));
-                fitText(bg, l.text, R2(l.at.x - 40.0f, l.at.y - 8.0f, 80.0f, 16.0f), font(l.h));
-            }
+            bg.setColour(GLOW.withAlpha(0.85f));
+            fitText(bg, "MACROS", R2(MACROS.getX() + 12.0f, MACROS.getY() + 6.0f, 120.0f, 16.0f), font(12.5f), juce::Justification::centredLeft);
+            bg.setColour(GLOW.withAlpha(0.22f));
+            bg.fillRect(MACROS.getX() + 12.0f, MACROS.getY() + 23.0f, MACROS.getWidth() - 24.0f, 1.0f);
             auto tag = juce::ImageCache::getFromMemory(BinaryData::swtdr34mztag_png, BinaryData::swtdr34mztag_pngSize);
             if (tag.isValid()) {
                 const float th = 15.0f, tw = th * (float)tag.getWidth() / (float)tag.getHeight();
                 bg.setOpacity(0.6f);
-                bg.drawImage(tag, R2((float)W - 30.0f - tw, (float)H - 28.0f, tw, th), juce::RectanglePlacement::centred);
+                bg.drawImage(tag, R2((float)W - 30.0f - tw, (float)H - 22.0f, tw, th), juce::RectanglePlacement::centred);
                 bg.setOpacity(1.0f);
             }
         }

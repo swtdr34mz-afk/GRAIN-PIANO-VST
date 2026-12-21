@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 swtdr34mz */
-/* GRAIN PIANO's panel: the SWTD look (as D4WN): night, plain dark panels, the segment ring knobs, one light (cyan); in the middle, behind glass,
- * the cloud: the sample's outline and every grain as a mote of warm light, drifting up as it fades. Over it the two
- * macros of the preset, under it the preset, MEMORY and the LOOP; then the FM-1's pages as sections, three rows.
- * Drawn at 1280 x 880, scaled to the window. */
+/* GRAIN PIANO's panel: the SWTD look (as D4WN), fifty years on: no knobs, light. On top the cloud behind
+ * glass (the sample's outline, every grain a mote of light drifting up as it fades); under it the FM-1's pages as tabs,
+ * each a few light columns, and the preset's two macros always at hand. Drawn at 1280 x 800, scaled to the window. */
 #pragma once
 #include "PluginProcessor.h"
 #include "SectionZoom.h"
@@ -35,10 +34,13 @@ protected:
     int param;
 };
 
-class Knob : public Control
+/* a light column: a glass tube that fills with light up to the value, a bright edge on top, motes rising in the
+ * light (the more, the higher); a list's tube is cut into cells, the chosen one lit. Its value above, its name below.
+ * Drag up and down (shift: fine), a list's cell by a click, double click: the preset's value, right click: MIDI learn */
+class Light : public Control
 {
 public:
-    Knob(Panel &p, int param, float d, juce::uint32 variant) : Control(p, param), d(d), variant(variant) {}
+    Light(Panel &p, int param, float tubeW, juce::uint32 variant) : Control(p, param), tubeW(tubeW), variant(variant) {}
     void paint(juce::Graphics &) override;
     void mouseDown(const juce::MouseEvent &) override;
     void mouseDrag(const juce::MouseEvent &) override;
@@ -47,14 +49,20 @@ public:
     void mouseWheelMove(const juce::MouseEvent &, const juce::MouseWheelDetails &) override;
     void mouseEnter(const juce::MouseEvent &) override { hover = true; repaint(); }
     void mouseExit(const juce::MouseEvent &) override { hover = false; repaint(); }
-    bool hitTest(int x, int y) override;
-    float d;
+    void step();                                 /* a frame: the motes */
+    juce::Rectangle<float> tube() const;
+    float tubeW;
     juce::uint32 variant;
-    juce::String shownText;
+    juce::String label, shownText;
     float shownNorm = -1.0f;
+    bool big = false;                            /* (the macros: a larger value) */
 private:
+    struct Mote { float x, y, v, life; };
+    std::vector<Mote> motes;
+    juce::uint32 rng = 1;
     float startV = 0;
     bool hover = false, dragging = false;
+    int cellAt(float y) const;
 };
 
 /* a black cap in a gold ring; lit (from inside, warm) when its state is on */
@@ -106,14 +114,17 @@ public:
     void refresh() { timerCallback(); }
     void showPresetMenu();
     GpProcessor &proc;
-    static constexpr int W = 1280, H = 880;
-    std::vector<Knob *> knobs;
+    static constexpr int W = 1280, H = 800;
+    std::vector<Light *> knobs;                  /* (all the light columns: the page's and the macros) */
+    std::vector<CapButton *> tabs;
+    void showPage(int page);
+    int page = 0;
     std::vector<CapButton *> buttons;
     Cloud cloud;
 private:
     void timerCallback() override;
     void build();
-    Knob *knob(int param, juce::Point<float> c, float d, const juce::String &label);
+    Light *light(int param, juce::Rectangle<float> r, float tubeW, const juce::String &label);
     CapButton *button(const juce::String &t, juce::Rectangle<float> r, juce::uint32 v);
     void savePreset();
     void importPresets();
