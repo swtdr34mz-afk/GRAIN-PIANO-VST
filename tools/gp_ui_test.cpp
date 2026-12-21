@@ -2,6 +2,8 @@
  * Copyright (C) 2026 swtdr34mz */
 /* GRAIN PIANO's tests, without a DAW: every preset sounds (finite, never above -3 dBFS), a long RELEASE really rings,
  * two instances share nothing, the scales and the split, the project's state, the LOOP, the idle rest, the window. */
+#include <vector>
+#include <cstring>
 #include "../src/PluginEditor.h"
 #include "../src/WindowSize.h"
 #include <iostream>
@@ -62,6 +64,57 @@ int main()
         for (int n : { 48, 60, 72 }) r.on(n, 127);
         r.blocks(300);
         CHECK(r.finite && r.peak <= 0.7080f && r.energy > 1.0, juce::String(gp::PRESET_NAME[pr]) + ": both macros up");
+    }
+    /* the piano: all 30 notes x 4 layers, stereo, decoded and taken by the engine */
+    {
+        GpPianoData d;
+        uint32_t n = 0;
+        if (d.size >= 16) std::memcpy(&n, d.blob.get() + 4, 4);
+        auto e = std::make_unique<gp::Engine>();   /* (on the heap: it is big) */
+        e->g_init();
+        CHECK(n == 120 && d.size > 100000000u && e->g_samples(d.blob.get(), d.size) == 1,
+              "the piano: " + juce::String((int)n) + " samples, " + juce::String((int)(d.size >> 20)) + " MB, taken");
+    }
+    /* PERFORM: all four up, every preset: finite and guarded; each alone changes the sound a lot */
+    for (int pr = 0; pr < NPRESET; ++pr) {
+        GpProcessor p;
+        p.setCurrentProgram(pr);
+        for (int w = gpx::X_W1; w <= gpx::X_W4; ++w) p.setValue(w, 100);
+        Run r(p);
+        for (int n : { 48, 60, 72 }) r.on(n, 127);
+        r.blocks(300);
+        CHECK(r.finite && r.peak <= 0.7080f && r.energy > 1.0, juce::String(gp::PRESET_NAME[pr]) + ": PERFORM all up");
+    }
+    for (int w = 0; w < gp::NWORLD; ++w) {
+        auto render = [&](int v) {
+            GpProcessor p;
+            p.setCurrentProgram(0);
+            p.setValue(gpx::X_W1 + w, v);
+            p.prepareToPlay(44100.0, 512);
+            juce::AudioBuffer<float> b(2, 512);
+            juce::MidiBuffer m;
+            std::vector<float> out;
+            m.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
+            m.addEvent(juce::MidiMessage::noteOn(1, 67, (juce::uint8)100), 0);
+            for (int k = 0; k < 250; ++k) {
+                b.clear(); p.processBlock(b, m); m.clear();
+                for (int i = 0; i < 512; ++i) out.push_back(b.getSample(0, i) + b.getSample(1, i));
+            }
+            return out;
+        };
+        const auto a0 = render(0), a1 = render(100);
+        auto spec = [](const std::vector<float> &x, double &lo, double &hi, double &all) {   /* loudness, highs, steadiness */
+            lo = hi = all = 0.0;
+            for (size_t i = 1; i < x.size(); ++i) { all += (double)x[i] * x[i]; hi += (double)(x[i] - x[i - 1]) * (x[i] - x[i - 1]); }
+            lo = all > 0 ? hi / all : 0.0;
+        };
+        double b0, h0, e0, b1, h1, e1;
+        spec(a0, b0, h0, e0); spec(a1, b1, h1, e1);
+        double d = 0.0;
+        for (size_t i = 0; i < a0.size(); ++i) d += (double)(a1[i] - a0[i]) * (a1[i] - a0[i]);
+        const double rel = d / std::max(1e-9, e0);
+        CHECK(rel > 0.5, juce::String(gp::WORLD[w].name) + ": up, a different world (change " + juce::String(rel, 2) +
+                              ", brightness " + juce::String(b0, 3) + " -> " + juce::String(b1, 3) + ")");
     }
     /* RELEASE at its top: a second after letting go the note still rings */
     {

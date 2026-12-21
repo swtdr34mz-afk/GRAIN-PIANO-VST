@@ -25,10 +25,37 @@ GpProcessor::GpProcessor()
     setCurrentProgram(0);
 }
 
+// the piano (res/piano.idx + res/piano.flac, tools/make_piano.py): decoded once, shared by every instance
+GpPianoData::GpPianoData()
+{
+    const auto ni = (size_t)BinaryData::piano_idxSize;
+    juce::FlacAudioFormat fmt;
+    std::unique_ptr<juce::AudioFormatReader> r(fmt.createReaderFor(
+        new juce::MemoryInputStream(BinaryData::piano_flac, (size_t)BinaryData::piano_flacSize, false), true));
+    if (r == nullptr || r->numChannels != 2 || r->lengthInSamples <= 0) return;
+    const auto frames = (size_t)r->lengthInSamples;
+    blob.allocate(ni + frames * 4, true);
+    std::memcpy(blob.get(), BinaryData::piano_idx, ni);
+    auto *out = reinterpret_cast<int16_t *>(blob.get() + ni);
+    constexpr int CH = 1 << 16;
+    juce::HeapBlock<int> l(CH), rr(CH);
+    int *dst[2] = {l.get(), rr.get()};
+    for (size_t at = 0; at < frames;) {
+        const int n = (int)std::min<size_t>((size_t)CH, frames - at);
+        if (!r->read(dst, 2, (juce::int64)at, n, false)) return;
+        for (int i = 0; i < n; ++i) {   // (integer readers give 32 bits, left-justified)
+            out[2 * (at + (size_t)i)] = (int16_t)(l[i] >> 16);
+            out[2 * (at + (size_t)i) + 1] = (int16_t)(rr[i] >> 16);
+        }
+        at += (size_t)n;
+    }
+    size = (uint32_t)(ni + frames * 4);
+}
+
 void GpProcessor::resetEngine()
 {
     eng->g_init();
-    eng->g_samples((const uint8_t *)BinaryData::piano_bin, (uint32_t)BinaryData::piano_binSize);
+    eng->g_samples(piano->blob.get(), piano->size);
     sent.fill(-1000);
     for (auto &h : held) h = Held{};
 }
@@ -88,6 +115,7 @@ bool GpProcessor::savePresetFile(const juce::File &f)
     x.setAttribute("macros", program.load());
     for (int k = 0; k < gp::NK; ++k)
         if (gpx::exists(k)) x.setAttribute(gpx::paramId(k), value(k));
+    for (int k = gpx::X_W1; k <= gpx::X_W4; ++k) x.setAttribute(gpx::paramId(k), value(k));
     if (!x.writeTo(f)) return false;
     const juce::SpinLock::ScopedLockType l(nameLock);
     fileName = f.getFileNameWithoutExtension().toUpperCase();
@@ -101,6 +129,7 @@ bool GpProcessor::loadPresetFile(const juce::File &f)
     program.store(juce::jlimit(0, NPRESET - 1, x->getIntAttribute("macros", 0)));
     for (int k = 0; k < gp::NK; ++k)
         if (gpx::exists(k)) setValue(k, x->getIntAttribute(gpx::paramId(k), gpx::defaultOf(k)));
+    for (int k = gpx::X_W1; k <= gpx::X_W4; ++k) setValue(k, x->getIntAttribute(gpx::paramId(k), 0));
     const juce::SpinLock::ScopedLockType l(nameLock);
     fileName = f.getFileNameWithoutExtension().toUpperCase();
     return true;
@@ -117,14 +146,15 @@ void GpProcessor::applyParams(bool force)
         if (v == sent[(size_t)p]) continue;
         if (p == X_MEMORY && sent[(size_t)p] != -1000) eng->g_memory(v);
         sent[(size_t)p] = v;
-        if (p < gp::NK || p == X_TEMPO) knobs = true;
+        if (p < gp::NK || p == X_TEMPO || (p >= X_W1 && p <= X_W4)) knobs = true;
         if (p == X_LEN || p == X_QUANT || p == X_CLICK) loop = true;
     }
     if (program.load() != sentProgram) { sentProgram = program.load(); knobs = true; }   /* (another preset's macros) */
     if (knobs) {
         int k[gp::NK];
         for (int i = 0; i < gp::NK; ++i) k[i] = exists(i) ? sent[(size_t)i] : 50;
-        auto gpar = gp::makeParams(k, program.load(), (float)sent[X_TEMPO]);
+        const int w[gp::NWORLD] = {sent[X_W1], sent[X_W2], sent[X_W3], sent[X_W4]};
+        auto gpar = gp::makeParams(k, program.load(), (float)sent[X_TEMPO], w);
         eng->g_params(&gpar);
     }
     if (loop)

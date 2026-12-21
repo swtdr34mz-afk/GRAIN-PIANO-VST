@@ -4,20 +4,20 @@
  * The render works in chunks of 32 frames: envelopes, the LFO, the filters' coefficients and the grains' births are
  * updated per chunk, the voices, grains and effects per sample.
  *
- * The samples (tools/make_piano.py, the same res/piano.bin as CHORD RUN's: its sampler is the model of the dry voice)
- * are 4-bit IMA ADPCM, read in place from the flash. ADPCM is decoded from its start only, so a grain that starts in
- * the middle of a sample needs the decoder's state there: g_samples decodes every sample once and keeps the state
- * every 256 samples (a checkpoint: 4 bytes), with the sample's loudness there (a grain from the quiet tail is lifted,
- * so FREEZE and POSITION work the whole length). A grain then starts at the checkpoint below and decodes forward. */
+ * The plugin's samples (tools/make_piano.py: the full Salamander grand, 30 notes x 4 velocity layers, stereo, 16 bits)
+ * are read in place. The FM-1 mod's were nine notes of 4-bit ADPCM: here a grain starts anywhere at once. g_samples
+ * keeps each sample's loudness every 256 frames (a grain from the quiet tail is lifted, so FREEZE and POSITION work the
+ * whole length). The dry voice plays both channels, the grains the middle (left + right). */
 #include "grain.h"
 #include "fastmath.h"
 #include "plat.h"
 
 #define SR G_SR
 #define CHUNK 32u
-#define CK_SH 8u                        /* a checkpoint every 256 samples */
-#define CK_MAX 2560u                    /* the nine notes (25 s at 22,050 Hz) take about 2,130 */
-#define MS_MAX 512u                     /* blocks in one note at most (the longest: 3.4 s, 293) */
+#define CK_SH 8u                        /* a block of 256 frames: the loudness is kept per block */
+#define CK_MAX 131072u                  /* the 120 samples (614 s at 44,100 Hz) take about 105,700 */
+#define MS_MAX 2048u                    /* blocks in one sample at most (the longest: 7.5 s, 1,292) */
+#define SMP_MAX 128
 #define RV_MAXL 4600u                   /* the reverb's lines at their longest (room size 1) */
 #define DL_N 18000u                     /* the ping-pong delay, per side: 0.41 s (MEMORY took the rest) */
 #define DL_L 12000u                     /* its left time (0.27 s) and right (0.4 s) */
@@ -34,7 +34,6 @@ static void copy(void *d, const void *s, uint32_t n)
 }
 
 /* ------------------------------------------------------------------ big buffers (the pool on the device) --- */
-static uint32_t ck[CK_MAX] PLAT_POOL;   /* the decoder's state: predictor (low 16 bits), step index (bits 16..23) */
 static uint16_t ck_gain[CK_MAX] PLAT_POOL;   /* a grain's lift there, Q8 (256 = as it is) */
 static uint8_t smp_env[CK_MAX];         /* each block's loudness, 0..255 of the note's loudest (the screen's outline) */
 static float rv_line[4][RV_MAXL] PLAT_POOL;
@@ -79,97 +78,80 @@ static inline float mem_half_band(void)
 static uint8_t mem_loud[MEM_N / MEM_BLK + 1u];
 
 /* ------------------------------------------------------------------ the samples --- */
-typedef struct { uint8_t root, sidx, lidx, pad; int16_t spred, lpred; uint32_t off, len, loop; } smp_ent_t;
-static const uint8_t *smp_data;
-static smp_ent_t smp_e[16];
-static uint16_t ck_off[16];
-static int smp_n;
+typedef struct { uint8_t root, layer, pad0, pad1; uint32_t off, len, loop; } smp_ent_t;
+static const int16_t *smp_pcm;          /* the frames, left and right */
+static smp_ent_t smp_e[SMP_MAX];
+static uint32_t ck_off[SMP_MAX];
+static int smp_n, smp_nl;               /* samples, velocity layers */
 static float smp_ratio;                 /* the samples' rate / SR */
 
-static const int16_t IMA_STEP[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55,
-    60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598,
-    658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428,
-    4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
-    27086, 29794, 32767};
-static const int8_t IMA_INDEX[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
-
-typedef struct {                        /* a decoder on one sample */
-    const uint8_t *d;
+typedef struct {                        /* a reader on one sample */
+    const int16_t *d;
     uint32_t pos, len, loop;
-    int32_t pred, idx, lpred, lidx;
 } dec_t;
 
-/* the next sample; at the sample's end it goes on from the loop's start (the state there is in the table) */
+/* the next frame (the middle, or both sides); at the sample's end it goes on from the loop's start */
 static inline int32_t dec_next(dec_t *s)
 {
-    uint32_t nib = (uint32_t)(s->d[s->pos >> 1] >> ((s->pos & 1u) << 2)) & 15u;
-    int32_t step = IMA_STEP[s->idx], vp = step >> 3, out;
-    if (nib & 4u) vp += step;
-    if (nib & 2u) vp += step >> 1;
-    if (nib & 1u) vp += step >> 2;
-    s->pred += (nib & 8u) ? -vp : vp;
-    if (s->pred > 32767) s->pred = 32767; else if (s->pred < -32768) s->pred = -32768;
-    s->idx += IMA_INDEX[nib & 7u];
-    if (s->idx < 0) s->idx = 0; else if (s->idx > 88) s->idx = 88;
-    out = s->pred;
-    if (++s->pos >= s->len) { s->pos = s->loop; s->pred = s->lpred; s->idx = s->lidx; }
+    int32_t out = ((int32_t)s->d[2u * s->pos] + (int32_t)s->d[2u * s->pos + 1u]) >> 1;
+    if (++s->pos >= s->len) s->pos = s->loop;
     return out;
+}
+static inline void dec_next2(dec_t *s, float *l, float *r)
+{
+    *l = (float)s->d[2u * s->pos];
+    *r = (float)s->d[2u * s->pos + 1u];
+    if (++s->pos >= s->len) s->pos = s->loop;
 }
 
 static void dec_start(dec_t *s, int e)
 {
     const smp_ent_t *x = &smp_e[e];
-    s->d = smp_data + x->off; s->len = x->len; s->loop = x->loop;
-    s->pos = 0; s->pred = x->spred; s->idx = x->sidx; s->lpred = x->lpred; s->lidx = x->lidx;
+    s->d = smp_pcm + 2u * x->off; s->len = x->len; s->loop = x->loop; s->pos = 0;
 }
 
-/* the decoder at sample p of note e: from the checkpoint below, forward */
 static void dec_seek(dec_t *s, int e, uint32_t p)
 {
-    uint32_t st;
     dec_start(s, e);
-    if (p >= s->len) p = s->len - 1u;
-    st = ck[ck_off[e] + (p >> CK_SH)];
-    s->pos = p & ~((1u << CK_SH) - 1u);
-    s->pred = (int16_t)(st & 0xFFFFu);
-    s->idx = (int32_t)((st >> 16) & 0xFFu);
-    while (s->pos < p) (void)dec_next(s);
+    s->pos = p >= s->len ? s->len - 1u : p;
 }
 
+/* "PNO2", count, rate, channels (2); 16 bytes per sample; then the frames (int16, left and right) */
 int g_samples(const uint8_t *p, uint32_t len)
 {
-    uint32_t n, i, magic, rate, total = 0;
-    smp_data = 0; smp_n = 0;
+    uint32_t n, i, magic, rate, ch, total = 0, data, frames = 0;
+    smp_pcm = 0; smp_n = 0; smp_nl = 0;
     if (!p || len < 16u) return 0;
-    copy(&magic, p, 4); copy(&n, p + 4, 4); copy(&rate, p + 8, 4);
-    if (magic != 0x314F4E50u || n == 0u || n > 16u || len < 16u + n * 20u || rate < 8000u || rate > 48000u) return 0;
+    copy(&magic, p, 4); copy(&n, p + 4, 4); copy(&rate, p + 8, 4); copy(&ch, p + 12, 4);
+    if (magic != 0x324F4E50u || n == 0u || n > SMP_MAX || ch != 2u || len < 16u + n * 16u || rate < 8000u ||
+        rate > 96000u)
+        return 0;
+    data = 16u + n * 16u;
     for (i = 0; i < n; i++) {
         smp_ent_t e;
-        copy(&e, p + 16u + i * 20u, 20u);
-        if (e.off > len || e.len < 1024u || e.loop >= e.len || e.off + (e.len + 1u) / 2u > len || e.sidx > 88u ||
-            e.lidx > 88u)
-            return 0;
+        copy(&e, p + 16u + i * 16u, 16u);
+        if (e.len < 1024u || e.loop >= e.len || e.off + e.len > (len - data) / 4u || e.layer >= 16u) return 0;
         smp_e[i] = e;
-        ck_off[i] = (uint16_t)total;
+        ck_off[i] = total;
         total += (e.len + (1u << CK_SH) - 1u) >> CK_SH;
         if (total > CK_MAX) return 0;
+        if (e.layer + 1 > smp_nl) smp_nl = e.layer + 1;
+        frames += e.len;
     }
-    smp_data = p;
+    (void)frames;
+    smp_pcm = (const int16_t *)(const void *)(p + data);
     smp_n = (int)n;
-    /* every note decoded once: the checkpoints, and each block's loudness (RMS over 1024 samples around it) */
+    /* every sample read once: each block's loudness (RMS over 1024 frames around it) */
     for (i = 0; i < n; i++) {
         static float ms[MS_MAX], rr[MS_MAX];   /* each block's mean square, then its RMS around it */
         dec_t d;
         uint32_t k, j, len = smp_e[i].len, nb = (len + (1u << CK_SH) - 1u) >> CK_SH;
         float top = 0.0f;
-        if (nb > MS_MAX) return 0;
+        if (nb > MS_MAX) { smp_n = 0; return 0; }
         dec_start(&d, (int)i);
-        for (j = 0; j < len; j++) {     /* straight through (the decoder only wraps after the last sample) */
+        for (j = 0; j < len; j++) {
             float x;
-            if (!(j & ((1u << CK_SH) - 1u))) {
-                ck[ck_off[i] + (j >> CK_SH)] = ((uint32_t)(uint16_t)(int16_t)d.pred) | ((uint32_t)d.idx << 16);
-                ms[j >> CK_SH] = 0.0f;
-            }
+            if (!(j & ((1u << CK_SH) - 1u))) ms[j >> CK_SH] = 0.0f;
             x = (float)dec_next(&d) * (1.0f / 32768.0f);
             ms[j >> CK_SH] += x * x * (1.0f / (float)(1u << CK_SH));
         }
@@ -193,15 +175,25 @@ int g_samples(const uint8_t *p, uint32_t len)
     return 1;
 }
 
-static int smp_nearest(float m)
+/* the sample nearest pitch m in velocity layer lay */
+static int smp_nearest(float m, int lay)
 {
     int i, best = 0;
     float bd = 1e9f;
+    if (lay >= smp_nl) lay = smp_nl - 1;
     for (i = 0; i < smp_n; i++) {
         float d = fm_fabsf(m - (float)smp_e[i].root);
-        if (d < bd) { bd = d; best = i; }
+        if (smp_e[i].layer == lay && d < bd) { bd = d; best = i; }
     }
     return best;
+}
+
+/* the layer for a velocity: DYNAMICS at 0 plays the third of four always (the FM-1's layer, 12 of 16) */
+static int smp_layer(float vel, float dyn)
+{
+    float ve = dyn * vel + (1.0f - dyn) * 0.7f;
+    int l = (int)(ve * (float)smp_nl - 0.2f);
+    return l < 0 ? 0 : l >= smp_nl ? smp_nl - 1 : l;
 }
 
 /* ------------------------------------------------------------------ the command queue (main loop -> render) --- */
@@ -248,9 +240,9 @@ typedef struct {
     float press, ptarget, sw;           /* the key's pressure (gliding to ptarget), SWELL's gain from it this chunk */
     float vel, amp, pan, rate;          /* rate: the step through its sample for its pitch (per chunk, with the wobble) */
     dec_t dry;
-    float d0, d1, dfrac, dg, dgt;           /* the dry voice: two decoded samples, where between, its own fade (loop passes) */
+    float d0, d1, r0, r1, dfrac, dg, dgt;   /* the dry voice: two frames (left d, right r), where between, its fade */
     float denv, aenv, genv;             /* the damper (1 until released), the attack, the grains' envelope */
-    float vlp, va;                      /* the velocity's brightness on the dry voice: its low-pass and coefficient */
+    float vlp, vlpr, va;                /* the velocity's brightness on the dry voice: its low-pass and coefficient */
     float scan;                         /* how far the grains' position has moved since the note began (samples) */
     float gnext;                        /* samples to the next grain */
     uint32_t age;
@@ -339,14 +331,14 @@ static void voice_strike(voice_t *v, int note, float m, float vel)
     const gparams_t *p = &E.p;
     float bright;
     v->note = (uint16_t)note; v->m = m; v->vel = vel; v->held = 1; v->on = 1; v->age = ++E.age;
-    v->e = (uint8_t)smp_nearest(m);
+    v->e = (uint8_t)smp_nearest(m, smp_layer(vel, p->dyn));
     /* velocity: louder and brighter, as much as DYNAMICS says */
     v->amp = (1.0f - p->dyn) * 0.75f + p->dyn * (0.15f + 0.85f * vel * vel);
     bright = 1.0f - p->dyn * (1.0f - vel);
-    v->va = 1.0f - fm_expf(-6.2831853f * exp_range(bright, 900.0f, 20000.0f) / SR);
+    v->va = 1.0f - fm_expf(-6.2831853f * exp_range(bright, 1800.0f, 20000.0f) / SR);
     v->pan = fm_clampf((m - 66.0f) * (1.0f / 40.0f), -0.6f, 0.6f);
     dec_start(&v->dry, v->e);
-    v->d0 = 0.0f; v->d1 = (float)dec_next(&v->dry); v->dfrac = 0.0f; v->dg = v->dgt = 1.0f; v->dry_on = 1;
+    v->d0 = v->r0 = 0.0f; dec_next2(&v->dry, &v->d1, &v->r1); v->dfrac = 0.0f; v->dg = v->dgt = 1.0f; v->dry_on = 1;
     v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kill = 0;
     v->press = v->ptarget = 0.0f; v->sw = 1.0f;
     v->scan = 0.0f;
@@ -1045,15 +1037,17 @@ void g_render(float *lr, uint32_t n, float gain)
                 v->dfrac += v->rate;
                 while (v->dfrac >= 1.0f) {
                     uint32_t was = v->dry.pos;
-                    v->d0 = v->d1; v->d1 = (float)dec_next(&v->dry); v->dfrac -= 1.0f;
+                    v->d0 = v->d1; v->r0 = v->r1; dec_next2(&v->dry, &v->d1, &v->r1); v->dfrac -= 1.0f;
                     if (v->dry.pos < was) v->dgt *= 0.7f;  /* back at the loop: it fades on, as a piano does */
                 }
                 v->dg += (v->dgt - v->dg) * 0.0005f;   /* (gliding there: a step would tick) */
                 o = (v->d0 + (v->d1 - v->d0) * v->dfrac) * (1.0f / 32768.0f);
                 v->vlp += v->va * (o - v->vlp);
-                gv = v->vlp * v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * dryg;
-                L += gv * (0.7f - 0.4f * v->pan);
-                R += gv * (0.7f + 0.4f * v->pan);
+                o = (v->r0 + (v->r1 - v->r0) * v->dfrac) * (1.0f / 32768.0f);
+                v->vlpr += v->va * (o - v->vlpr);
+                gv = v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * dryg;   /* (the image is the recording's) */
+                L += v->vlp * gv * (0.7f - 0.15f * v->pan);
+                R += v->vlpr * gv * (0.7f + 0.15f * v->pan);
             }
             for (j = 0; j < ng_live; j++) {   /* the grains */
                 grain_t *g = &E.g[live[j]];
@@ -1179,7 +1173,7 @@ void g_render(float *lr, uint32_t n, float gain)
         E.tlpl = fm_flush(E.tlpl); E.tlpr = fm_flush(E.tlpr);
         E.dl_lpl = fm_flush(E.dl_lpl); E.dl_lpr = fm_flush(E.dl_lpr);
         for (i = 0; i < 4; i++) E.rv_lp[i] = fm_flush(E.rv_lp[i]);
-        for (i = 0; i < G_NV; i++) E.v[i].vlp = fm_flush(E.v[i].vlp);
+        for (i = 0; i < G_NV; i++) { E.v[i].vlp = fm_flush(E.v[i].vlp); E.v[i].vlpr = fm_flush(E.v[i].vlpr); }
         for (i = 0; i < 4; i++) { E.tx_lp[i] = fm_flush(E.tx_lp[i]); E.dr_y1[i] = fm_flush(E.dr_y1[i]); E.dr_y2[i] = fm_flush(E.dr_y2[i]); }
         for (i = 0; i < 2; i++) { E.tx_vl[i] = fm_flush(E.tx_vl[i]); E.tx_svl[i] = fm_flush(E.tx_svl[i]); E.tx_svb[i] = fm_flush(E.tx_svb[i]); }
     }
@@ -1231,7 +1225,7 @@ int g_env(int note, int at)             /* the sample note plays: its loudness a
     int e;
     uint32_t nb;
     if (!smp_n) return 0;
-    e = smp_nearest((float)note);
+    e = smp_nearest((float)note, smp_layer(0.7f, 0.0f));
     nb = (smp_e[e].len + (1u << CK_SH) - 1u) >> CK_SH;
     return smp_env[ck_off[e] + (uint32_t)at * (nb - 1u) / 255u];
 }

@@ -1,6 +1,9 @@
 # Changes
 
 ## Unreleased
+- [minor] The full grand: all 30 notes of the Salamander Grand Piano in four velocity layers, stereo, 16 bits (the FM-1's nine notes in 4 bits before)
+- New first page PERFORM: four macros (MELT, SCATTER, INFINITE, RUST) that change the whole sound on every preset, ready for MIDI Learn
+- Long macro names and values are no longer cut off
 
 ## 1.0
 - GRAIN PIANO as a plugin: the FM-1 mod's granular grand piano with the very same engine, its eight presets and their macros, TEXTURE, PULSE to the DAW's tempo, MEMORY, the LOOP, 15 scales, the SPLIT

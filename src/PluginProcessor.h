@@ -15,6 +15,14 @@
 #include "Resampler.h"
 #include "SwtdMidiLearn.h"
 
+// the piano's samples in the engine's format ("PNO2"), decoded once per process
+struct GpPianoData
+{
+    GpPianoData();
+    juce::HeapBlock<uint8_t> blob;
+    uint32_t size = 0;
+};
+
 class GpProcessor : public juce::AudioProcessor, public swtd::MidiLearnHost
 {
 public:
@@ -85,6 +93,7 @@ public:
     std::atomic<juce::uint32> notesPlayed{0};    /* (tests) */
 
 private:
+    juce::SharedResourcePointer<GpPianoData> piano;   // (before the engine: it reads these frames)
     std::unique_ptr<gp::Engine> eng;
     ba::Resampler rs;
     std::array<juce::RangedAudioParameter *, gpx::NPARAM> params{};

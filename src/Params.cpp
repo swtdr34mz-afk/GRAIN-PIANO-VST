@@ -6,9 +6,11 @@ namespace gpx {
 using namespace gp;
 
 static const char *const X_NAME[NPARAM - NK] = {"Scale", "Root", "Keys", "Split", "Split Point", "Left Scale",
-                                                "Loop Length", "Quantize", "Click", "Tempo", "Memory Freeze", "Volume"};
+                                                "Loop Length", "Quantize", "Click", "Tempo", "Memory Freeze", "Volume",
+                                                "Melt", "Scatter", "Infinite", "Rust"};
 static const char *const X_ID[NPARAM - NK] = {"scale", "root", "keys", "split", "split_point", "left_scale",
-                                              "loop_length", "quantize", "click", "tempo", "memory_freeze", "volume"};
+                                              "loop_length", "quantize", "click", "tempo", "memory_freeze", "volume",
+                                              "perform_melt", "perform_scatter", "perform_infinite", "perform_rust"};
 
 int listCount(int p)
 {

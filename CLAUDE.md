@@ -13,8 +13,9 @@
 
 ## This repo
 - Start with HANDOFF.md.
-- `dsp/grain.c` / `grain.h` are the FM-1 mod's engine (swtdr34mz-afk/GRAIN_PIANO), copied with two changes: `g_render`
-  writes floats, and a forward declaration is gone. `dsp/GrainEngine.h` includes it inside a struct: one engine per
+- `dsp/grain.c` / `grain.h` are the FM-1 mod's engine (swtdr34mz-afk/GRAIN_PIANO), copied with these changes: `g_render`
+  writes floats, a forward declaration is gone, and (since 1.1) the sample reader plays 16-bit stereo PCM ("PNO2",
+  the full Salamander grand) instead of the mod's 4-bit ADPCM. `dsp/GrainEngine.h` includes it inside a struct: one engine per
   plugin instance. Fix sound bugs in the firmware repo and copy them over.
 - `src/GpTables.inc`: the presets, macros and scales, cut from the mod's `app.c` unchanged.
 - Tests and the panel's picture: `cmake -B build-tools -DGP_TOOLS=ON` (`tools/gp_ui_test.cpp`, `tools/gp_render.cpp`;

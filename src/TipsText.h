@@ -3,6 +3,10 @@
 #include "SwtdHelp.h"
 
 static const swtd::TipText kTips[] = {
+    { "MELT", u8"PERFORM: the piano melts into a slow cloud of grains. Works on every preset." },
+    { "SCATTER", u8"PERFORM: the grains break loose: short, sprayed, backwards, wobbling." },
+    { "INFINITE", u8"PERFORM: the room grows endless, a halo of octaves and fifths rises." },
+    { "RUST", u8"PERFORM: an old tape: dark, felted, wavering, dusty." },
     { "TONE", u8"Bright or dark: the piano and its grains." },
     { "DYNAMICS", u8"How much your touch matters. Low: every key the same, high: soft really is soft." },
     { "MIX", u8"Left the dry piano, right only the grains. In between both." },

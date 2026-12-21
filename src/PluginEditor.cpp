@@ -244,7 +244,10 @@ void Light::paint(juce::Graphics &g)
     const bool list = gpx::isList(param);
     const int n = list ? gpx::listCount(param) : 0;
     /* the value above it, its name below */
-    glowText(g, shownText, R2(0.0f, 2.0f, (float)getWidth(), big ? 30.0f : 26.0f), juce::Justification::centred, big ? 22.0f : 18.0f,
+    float vh = big ? 22.0f : 18.0f;          /* (a long name and value: smaller, never cut) */
+    const float tw = juce::GlyphArrangement::getStringWidth(font(vh), shownText);
+    if (tw > (float)getWidth() - 4.0f) vh = juce::jmax(12.0f, vh * ((float)getWidth() - 4.0f) / tw);
+    glowText(g, shownText, R2(0.0f, 2.0f, (float)getWidth(), big ? 30.0f : 26.0f), juce::Justification::centred, vh,
              hover || dragging ? Colour(0xff7ff0ff) : GLOW);
     g.setColour(hover || dragging ? TEXT : TEXT.withAlpha(0.78f));
     fitText(g, label, R2(0.0f, t.getBottom() + 8.0f, (float)getWidth(), 18.0f), font(big ? 15.0f : 14.0f));
@@ -537,6 +540,7 @@ const std::vector<PageDef> &pages()
 {
     using namespace gp;
     static const std::vector<PageDef> P = {   /* (the FM-1's thirteen pages, folded into eight of six) */
+        { "PERFORM", { { gpx::X_W1, "MELT" }, { gpx::X_W2, "SCATTER" }, { gpx::X_W3, "INFINITE" }, { gpx::X_W4, "RUST" } } },
         { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { K_PEDAL, "PEDAL" }, { K_FELT, "FELT" }, { gpx::X_VOLUME, "VOLUME" } } },
         { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" }, { K_FREEZE, "FREEZE" }, { K_WIDTH, "WIDTH" } } },
         { "MOTION", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } },
@@ -606,6 +610,7 @@ void Panel::build()
             auto *l = light(P[i].k[(size_t)j].first, R2(x0 + slot * (float)j, PAGE.getY() + 14.0f, slot, PAGE.getHeight() - 22.0f), 56.0f,
                             P[i].k[(size_t)j].second);
             l->getProperties().set("page", (int)i);
+            l->big = i == 0;                /* PERFORM: the big four */
         }
     }
     sections.push_back({ "PAGE", PAGE });

@@ -46,9 +46,29 @@ inline const char *const *knobNames(int k, int *n)
     }
 }
 
+/* PERFORM: four macros of the plugin, the same on every preset, on top of it and of its own two macros: each turns
+ * many knobs at once and far, so one hand changes the whole world (0: the preset as it is). A threshold entry (thr)
+ * switches its list knob from that value on. */
+typedef struct { const char *name, *tip; uint8_t n; mac_ent_t e[10]; } wmacro_t;
+constexpr int NWORLD = 4;
+inline const wmacro_t WORLD[NWORLD] = {
+    {"MELT", "the piano melts into a slow cloud of grains", 9,
+     {{K_MIX, 85, 0}, {K_DENS, 55, 0}, {K_SIZE, 45, 0}, {K_FREEZE, 60, 0}, {K_ATK, 40, 0}, {K_REL, 45, 0},
+      {K_RMIX, 25, 0}, {K_PEDAL, 40, 0}, {K_TONE, -10, 0}}},
+    {"SCATTER", "the grains break loose: short, sprayed, backwards, wobbling", 9,
+     {{K_SPRAY, 85, 0}, {K_REV, 65, 0}, {K_SIZE, -50, 0}, {K_DENS, 35, 0}, {K_MIX, 40, 0}, {K_LRATE, 45, 0},
+      {K_LDEPTH, 55, 0}, {K_WOBBLE, 50, 0}, {K_WIDTH, 50, 0}}},
+    {"INFINITE", "the room grows endless, a halo of octaves and fifths rises", 9,
+     {{K_RSIZE, 75, 0}, {K_RMIX, 60, 0}, {K_DELAY, 55, 0}, {K_HALO, HALO_OCT5, 35}, {K_HAMT, 70, 0},
+      {K_WIDTH, 45, 0}, {K_PEDAL, 50, 0}, {K_REL, 35, 0}, {K_TONE, 15, 0}}},
+    {"RUST", "an old tape: dark, felted, wavering, dusty", 8,
+     {{K_TONE, -60, 0}, {K_FELT, 70, 0}, {K_WOBBLE, 55, 0}, {K_TEX, TEX_VINYL, 30}, {K_TLEV, 15, 0},
+      {K_TCHAR, 40, 0}, {K_DYN, -35, 0}, {K_PUMP, 30, 0}}},
+};
+
 /* the engine's parameters from the knobs (0..100 or a name's number), the preset's two macros on top (at 0 the preset
  * as it is, turned up it comes to life), and the tempo (BPM) */
-inline gparams_t makeParams(const int *kin, int preset, float bpm)
+inline gparams_t makeParams(const int *kin, int preset, float bpm, const int *world = nullptr)
 {
     int k[NK];
     for (int i = 0; i < NK; ++i) k[i] = kin[i];
@@ -57,6 +77,14 @@ inline gparams_t makeParams(const int *kin, int preset, float bpm)
         const int v = kin[K_M1 + m];
         for (int i = 0; i < mc->n; ++i) {
             const mac_ent_t *x = &mc->e[i];
+            if (x->thr) { if (v >= x->thr) k[x->k] = x->d; }
+            else { int y = k[x->k] + x->d * v / 100; k[x->k] = y < 0 ? 0 : y > 100 ? 100 : y; }
+        }
+    }
+    for (int m = 0; world && m < NWORLD; ++m) {
+        const int v = world[m];
+        for (int i = 0; i < WORLD[m].n && v > 0; ++i) {
+            const mac_ent_t *x = &WORLD[m].e[i];
             if (x->thr) { if (v >= x->thr) k[x->k] = x->d; }
             else { int y = k[x->k] + x->d * v / 100; k[x->k] = y < 0 ? 0 : y > 100 ? 100 : y; }
         }

@@ -28,6 +28,10 @@ int main(int argc, char **argv)
     const bool lit = argc > 4 && juce::String(argv[4]).getIntValue() != 0;
     GpProcessor proc;
     proc.setCurrentProgram(prog);
+    if (auto *w = std::getenv("GP_PERFORM")) {  /* "melt,scatter,infinite,rust" (0..100) */
+        auto t = juce::StringArray::fromTokens(w, ",", "");
+        for (int i = 0; i < 4 && i < t.size(); ++i) proc.setValue(gpx::X_W1 + i, t[i].getIntValue());
+    }
     proc.prepareToPlay(44100.0, 512);
     if (out.endsWithIgnoreCase(".wav")) {
         const int total = (int)(scale * 44100.0f / 512.0f);
