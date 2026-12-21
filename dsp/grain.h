@@ -20,6 +20,7 @@ enum { PRESS_OFF, PRESS_DENSITY, PRESS_POSITION, PRESS_VIBRATO, PRESS_SWELL, NPR
 enum { PULSE_OFF, PULSE_4, PULSE_8, PULSE_8T, PULSE_16, PULSE_32, NPULSE };
 enum { TEX_OFF, TEX_RAIN, TEX_VINYL, TEX_TAPE, TEX_WIND, TEX_SEA, TEX_ROOM, NTEX };
 
+enum { XF_PRISM, XF_LIQUID, XF_GHOSTS, XF_MIRROR, XF_AFTERGLOW, NXF };
 typedef struct {                        /* every value 0..1, but ltarget (LFO_*) */
     float tone, dyn, mix;               /* SEL: brightness, velocity response, piano (0) .. grains (1) */
     float size, dens, pos, spray;       /* EDIT: grain size, grains a second, where in the sample, scatter */
@@ -40,6 +41,8 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
     * .. a concert grand, 0.5 as recorded), STRINGS (steel .. bronze .. glass), HAMMER (as recorded .. wood .. metal),
      * RESONANCE (the strings ringing along, the dampers' and the pedal's sounds), CHARACTER (each key its own) */
     float tune, body, strings, hammer, reson, chr;
+    /* (plugin) the grains that listen (XF_*), each 0..1, beside the piano, never instead of it */
+    float xf[5];
 } gparams_t;
 
 void g_init(void);

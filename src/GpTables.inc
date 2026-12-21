@@ -30,41 +30,17 @@ inline const uint8_t PRESET_K[NPRESET][NK] = {
     {66, 50, 40, 72, 50, 55, 16, 40, 75, 70, 55, 15, 30, LFO_PAN, 3, 78, 45, 28, 15, 0, HALO_MAJ9, 50, 90, TEX_VINYL, 6, 30, 25, PRESS_SWELL, 50, 70, 35, PULSE_OFF, 55, 25, 40, 0, 0},
 };
 
-/* (plugin) the presets' own two macros: the piano stays itself, each macro adds one clear thing (echoes, an octave,
- * a bowed swell, backwards grains, a pulse, width, closeness, a cassette) - no washes of reverb and frozen grains */
+/* (plugin) the presets' own two macros: the grains that listen (grain.c), beside the piano, which stays as it is */
+enum { K_PRISM = NK, K_LIQUID, K_GHOSTS, K_MIRROR, K_AFTERGLOW };
 inline const macro_t MACRO[NPRESET][2] = {
-    {   /* CONCERT GRAND: the grand, then clean echoes of it; or an octave above it, played with it */
-        {"ECHO", 3, {{K_DELAY, 60, 0}, {K_WIDTH, 20, 0}, {K_RMIX, 5, 0}}},
-        {"OCTAVE", 5, {{K_HALO, HALO_OCT, 5}, {K_HAMT, 55, 0}, {K_MIX, 20, 0}, {K_DENS, 20, 0}, {K_SIZE, 10, 0}}},
-    },
-    {   /* FELT PIANO: closer and softer, the room gone; or an old cassette */
-        {"INTIMATE", 5, {{K_FELT, 35, 0}, {K_RMIX, -15, 0}, {K_RSIZE, -25, 0}, {K_TONE, -10, 0}, {K_WIDTH, -15, 0}}},
-        {"CASSETTE", 3, {{K_WOBBLE, 35, 0}, {K_TONE, -15, 0}, {K_TLEV, 10, 0}}},
-    },
-    {   /* CLOUD: the notes swell in like a bow; or grains played backwards into each note */
-        {"BOWED", 3, {{K_ATK, 45, 0}, {K_REL, 20, 0}, {K_PEDAL, 15, 0}}},
-        {"REVERSE", 4, {{K_REV, 65, 0}, {K_SIZE, 25, 0}, {K_MIX, 20, 0}, {K_ATK, 10, 0}}},
-    },
-    {   /* AURORA: swelling in like a bow; or wide, moving through the stereo */
-        {"BOWED", 3, {{K_ATK, 45, 0}, {K_REL, 20, 0}, {K_PEDAL, 15, 0}}},
-        {"WIDE", 4, {{K_WIDTH, 50, 0}, {K_WOBBLE, 10, 0}, {K_LTARGET, LFO_PAN, 5}, {K_LDEPTH, 30, 0}}},
-    },
-    {   /* MIDNIGHT RAIN: echoes in the night; or a slow pulse */
-        {"ECHO", 3, {{K_DELAY, 60, 0}, {K_WIDTH, 20, 0}, {K_RMIX, 5, 0}}},
-        {"PULSE", 2, {{K_PULSE, PULSE_8, 5}, {K_PUMP, 55, 0}}},
-    },
-    {   /* DREAMCORE: grains backwards into each note; or a swung stutter */
-        {"REVERSE", 4, {{K_REV, 65, 0}, {K_SIZE, 25, 0}, {K_MIX, 20, 0}, {K_ATK, 10, 0}}},
-        {"STUTTER", 3, {{K_PULSE, PULSE_16, 5}, {K_PUMP, 45, 0}, {K_SWING, 30, 0}}},
-    },
-    {   /* UNDERWATER: swelling in like a bow; or wide, moving through the stereo */
-        {"BOWED", 3, {{K_ATK, 45, 0}, {K_REL, 20, 0}, {K_PEDAL, 15, 0}}},
-        {"WIDE", 4, {{K_WIDTH, 50, 0}, {K_WOBBLE, 10, 0}, {K_LTARGET, LFO_PAN, 5}, {K_LDEPTH, 30, 0}}},
-    },
-    {   /* STARDUST: an octave above the notes; or clean echoes */
-        {"OCTAVE", 5, {{K_HALO, HALO_OCT, 5}, {K_HAMT, 55, 0}, {K_MIX, 20, 0}, {K_DENS, 20, 0}, {K_SIZE, 10, 0}}},
-        {"ECHO", 3, {{K_DELAY, 60, 0}, {K_WIDTH, 20, 0}, {K_RMIX, 5, 0}}},
-    },
+    {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"LIQUID", 1, {{K_LIQUID, 100, 0}}}},   /* CONCERT GRAND */
+    {{"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* FELT PIANO */
+    {{"LIQUID", 1, {{K_LIQUID, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* CLOUD */
+    {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}},   /* AURORA */
+    {{"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}, {"MIRROR", 1, {{K_MIRROR, 100, 0}}}},   /* MIDNIGHT RAIN */
+    {{"LIQUID", 1, {{K_LIQUID, 100, 0}}}, {"MIRROR", 1, {{K_MIRROR, 100, 0}}}},   /* DREAMCORE */
+    {{"MIRROR", 1, {{K_MIRROR, 100, 0}}}, {"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}},   /* UNDERWATER */
+    {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* STARDUST */
 };
 
 inline const scale_t SCALES[] = {

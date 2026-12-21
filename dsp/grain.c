@@ -475,6 +475,8 @@ void g_init(void)
     zero(&I, sizeof I);
     I.bk = -1.0f;
     I.lev_g = 1.0f;
+    zero(&X, sizeof X);
+    X.gain = 1.0f; X.mid = 60.0f;
     zero(&d, sizeof d);
     d.tone = 0.7f; d.dyn = 0.6f; d.mix = 0.3f; d.size = 0.5f; d.dens = 0.3f; d.pos = 0.2f; d.rel = 0.4f; d.pedal = 0.4f;
     d.lrate = 0.3f; d.rsize = 0.5f; d.rmix = 0.3f; d.body = 0.5f;
@@ -492,6 +494,225 @@ void g_shed(void)
 }
 
 /* ------------------------------------------------------------------ notes --- */
+/* ------------------------------------------------------------------ the grains that listen (plugin) --- */
+/* A second layer of grains beside the piano (the piano is never turned down for it). It knows the chord held, the one
+ * before and the last 32 notes. Each grain is read from the soft recording nearest its own pitch (a real string, not a
+ * note sped up), after the hammer, in stereo, and lands on the chord held when it sounds.
+ *   PRISM      a note opens into its overtones, one after the other, each at its own place in the stereo
+ *   LIQUID     the last chord's notes slide into the new one's, each to the nearest
+ *   GHOSTS     what was played some seconds ago comes back at half speed, retuned to the chord held now
+ *   MIRROR     each note is answered by its reflection around the middle of the playing: up is down
+ *   AFTERGLOW  silent while the hands play; in the gaps the chord rises out of the silence, octave by octave */
+#define X_NG 72
+#define X_NQ 96
+#define X_NH 32
+typedef struct { uint8_t on; dec_t d; float l0, r0, l1, r1, fr, st0, st1, ph, inc, pk, amp, pl, pr; } xgrain_t;
+typedef struct { uint8_t on, fit; float t, m0, m1, dur, pk, amp, pan; } xev_t;
+static struct {
+    xgrain_t g[X_NG];
+    xev_t q[X_NQ];
+    struct { float m, vel; double t; } h[X_NH];
+    uint32_t hn;                        /* notes ever played */
+    double now;                         /* seconds */
+    float mid;                          /* the middle of the playing (MIDI) */
+    float pc[12]; int npc;              /* the last chord's pitch classes */
+    float gt; uint32_t gi;              /* GHOSTS: to the next one, which */
+    float at, glow, lt;                 /* AFTERGLOW: to the next grain, how far up; LIQUID: to the next slide */
+    float env, gain;                    /* the layer's level rider */
+    uint32_t rng;                       /* its own chance: the piano's grains stay as they are */
+} X;
+
+static float x_rnd(void) { X.rng = X.rng * 1664525u + 1013904223u; return (float)(X.rng >> 8) * (1.0f / 16777216.0f); }
+
+static float x_class(float m) { return m - 12.0f * fm_floorf(m * (1.0f / 12.0f)); }
+
+/* the chord held now (two notes and more); else the last one, while the note m belongs to it; else m and its fifth */
+static void x_chord(float m)
+{
+    float pc[12];
+    int n = 0, i, k;
+    for (i = 0; i < G_NV; i++) {
+        const voice_t *v = &E.v[i];
+        float c;
+        if (!v->on || !v->held || v->kill) continue;
+        c = x_class(v->m);
+        for (k = 0; k < n && fm_fabsf(pc[k] - c) > 0.2f; k++) {}
+        if (k == n && n < 12) pc[n++] = c;
+    }
+    if (n >= 2) { for (k = 0; k < n; k++) X.pc[k] = pc[k]; X.npc = n; return; }
+    if (n == 1) m = pc[0];
+    if (m < 0.0f) return;
+    m = x_class(m);
+    for (k = 0; k < X.npc; k++) if (fm_fabsf(X.pc[k] - m) < 0.2f) return;
+    X.pc[0] = m; X.pc[1] = x_class(m + 7.0f); X.npc = 2;
+}
+
+/* the chord's note nearest pitch t */
+static float x_fit(float t)
+{
+    float best = t, bd = 1e9f;
+    int k, o;
+    for (k = 0; k < X.npc; k++) {
+        float b = X.pc[k] + 12.0f * fm_floorf((t - X.pc[k]) * (1.0f / 12.0f));
+        for (o = 0; o < 2; o++) {
+            float x = b + 12.0f * (float)o, d = fm_fabsf(x - t);
+            if (d < bd) { bd = d; best = x; }
+        }
+    }
+    return best;
+}
+
+static void x_queue(float t, float m0, float m1, int fit, float dur, float pk, float amp, float pan)
+{
+    int i;
+    for (i = 0; i < X_NQ; i++) {
+        xev_t *q = &X.q[i];
+        if (q->on) continue;
+        q->t = t; q->m0 = m0; q->m1 = m1; q->fit = (uint8_t)fit; q->dur = dur; q->pk = pk; q->amp = amp; q->pan = pan;
+        q->on = 1;
+        return;
+    }
+}
+
+static void x_fire(const xev_t *q)
+{
+    float m0 = q->m0, m1 = q->m1, mc, r, pan = fm_clampf(q->pan, -1.0f, 1.0f);
+    int i, e;
+    uint32_t ip, span;
+    xgrain_t *g = 0;
+    if (q->fit) { x_chord(-1.0f); m1 = x_fit(m1); m0 = m1; }
+    while (m0 > 103.0f || m1 > 103.0f) { m0 -= 12.0f; m1 -= 12.0f; }
+    if (m0 < 24.0f || m1 < 24.0f || smp_n < 1) return;
+    for (i = 0; i < X_NG && !g; i++) if (!X.g[i].on) g = &X.g[i];
+    if (!g) return;
+    mc = 0.5f * (m0 + m1);
+    e = smp_nearest(mc, mc > 84.0f ? 0 : 1);
+    r = smp_ratio;
+    g->st0 = r * fm_exp2f((m0 - (float)smp_e[e].root) * (1.0f / 12.0f));
+    g->st1 = r * fm_exp2f((m1 - (float)smp_e[e].root) * (1.0f / 12.0f));
+    ip = (uint32_t)((0.07f + 0.10f * x_rnd()) * SR);     /* past the hammer */
+    span = (uint32_t)(q->dur * SR * fm_maxf(g->st0, g->st1)) + 8u;
+    if (ip + span >= smp_e[e].len) ip = smp_e[e].len > span + 1u ? smp_e[e].len - span - 1u : 0u;
+    dec_seek(&g->d, e, ip);
+    dec_next2(&g->d, &g->l0, &g->r0);
+    dec_next2(&g->d, &g->l1, &g->r1);
+    g->fr = 0.0f; g->ph = 0.0f; g->pk = q->pk;
+    g->inc = 1.0f / (q->dur * SR);
+    g->amp = q->amp * (1.0f / 32768.0f);
+    g->pl = fm_sqrtf(0.5f * (1.0f - pan)); g->pr = fm_sqrtf(0.5f * (1.0f + pan));
+    g->on = 1;
+}
+
+/* a note is struck */
+static void x_note(float m, float vel)
+{
+    const float *f = E.p.xf;
+    float v = 0.35f + 0.65f * vel, side = (X.hn & 1u) ? 1.0f : -1.0f;
+    int k;
+    if (f[XF_PRISM] > 0.0f && m > 40.0f) {
+        const float iv[6] = {12.0f, 19.0f, 24.0f, 28.0f, 31.0f, 36.0f}, at[6] = {0.09f, 0.22f, 0.37f, 0.54f, 0.74f, 0.98f};
+        float a = f[XF_PRISM] * v * 0.72f;
+        for (k = 0; k < 6; k++, a *= 0.80f)
+            x_queue(at[k] * (0.92f + 0.16f * x_rnd()), m, m + iv[k], 1, 1.25f - 0.11f * (float)k, 0.16f, a,
+                    side * ((k & 1) ? -1.0f : 1.0f) * (0.25f + 0.13f * (float)k));
+    }
+    if (f[XF_LIQUID] > 0.0f) {          /* the nearest note of what was played before this chord */
+        float best = 0.0f, bd = 9.5f;
+        double grp = -1.0;
+        for (k = 1; k <= X_NH && (uint32_t)k <= X.hn; k++) {
+            uint32_t j = (X.hn - (uint32_t)k) % X_NH;
+            double ago = X.now - X.h[j].t;
+            float d = fm_fabsf(X.h[j].m - m);
+            if (ago < 0.09) continue;
+            if (ago > 5.0) break;
+            if (grp < 0.0) grp = X.h[j].t;
+            if (grp - X.h[j].t > 0.12) break;
+            if (d > 0.3f && d < bd) { bd = d; best = X.h[j].m; }
+        }
+        if (bd < 9.4f) {
+            x_queue(0.0f, best, m, 0, 1.5f, 0.30f, f[XF_LIQUID] * v * 1.70f, side * 0.35f);
+            x_queue(0.05f, best + 12.0f, m + 12.0f, 0, 1.7f, 0.36f, f[XF_LIQUID] * v * 0.75f, -side * 0.6f);
+        }
+    }
+    if (f[XF_MIRROR] > 0.0f && X.hn > 0u) {
+        float t = 2.0f * X.mid - m;
+        while (t < 50.0f) t += 12.0f;
+        while (t > 91.0f) t -= 12.0f;
+        if (fm_fabsf(t - m) < 2.5f) t += 12.0f;
+        x_queue(0.10f, m, t, 1, 1.7f, 0.24f, f[XF_MIRROR] * v * 1.15f, -fm_clampf((m - X.mid) * 0.07f, -0.8f, 0.8f));
+        x_queue(0.34f, m, t + 12.0f, 1, 1.6f, 0.34f, f[XF_MIRROR] * v * 0.58f, fm_clampf((m - X.mid) * 0.07f, -0.8f, 0.8f));
+    }
+    X.mid = X.hn ? X.mid + 0.12f * (m - X.mid) : m;
+    k = (int)(X.hn % X_NH);
+    X.h[k].m = m; X.h[k].vel = vel; X.h[k].t = X.now;
+    X.hn++;
+}
+
+/* per chunk: what is due, and the two that play on their own */
+static void x_chunk(uint32_t cn)
+{
+    const float *f = E.p.xf;
+    float dt = (float)cn / SR, last = X.hn ? (float)(X.now - X.h[(X.hn - 1u) % X_NH].t) : 1e6f;
+    int i, held = 0;
+    X.now += (double)dt;
+    for (i = 0; i < X_NQ; i++) {
+        xev_t *q = &X.q[i];
+        if (!q->on || (q->t -= dt) > 0.0f) continue;
+        q->on = 0;
+        x_fire(q);
+    }
+    for (i = 0; i < G_NV; i++) if (E.v[i].on && E.v[i].held && !E.v[i].kill) held = 1;
+    if (f[XF_GHOSTS] > 0.0f && X.hn > 3u && last < 14.0f && (X.gt -= dt) <= 0.0f) {
+        uint32_t lo = X.hn > X_NH ? X.hn - X_NH : 0u, a, b;
+        float gap = 0.4f;
+        if (X.gi < lo || X.gi >= X.hn || X.now - X.h[X.gi % X_NH].t < 2.0) {   /* back to the start of what it knows */
+            X.gi = lo;
+            if (X.now - X.h[lo % X_NH].t < 2.0) { X.gt = 0.25f; goto glow; }
+        }
+        a = X.gi % X_NH; b = (X.gi + 1u) % X_NH;
+        x_queue(0.0f, X.h[a].m, X.h[a].m + ((X.gi % 3u) == 2u ? 12.0f : 0.0f), 1, 2.3f, 0.30f,
+                f[XF_GHOSTS] * (0.4f + 0.6f * X.h[a].vel) * 1.20f * fm_clampf((14.0f - last) * 0.2f, 0.0f, 1.0f),
+                (X.gi & 1u) ? 0.75f : -0.75f);
+        if (X.gi + 1u < X.hn) gap = 2.0f * (float)(X.h[b].t - X.h[a].t);
+        X.gt = fm_clampf(gap, 0.13f, 1.2f);
+        X.gi++;
+    }
+glow:
+    X.glow = last > 0.45f && last < (held ? 14.0f : 9.0f) ? fm_minf(1.0f, X.glow + dt / 1.3f) : fm_maxf(0.0f, X.glow - dt / 0.5f);
+    if (f[XF_AFTERGLOW] > 0.0f && X.glow > 0.02f && X.npc > 0 && (X.at -= dt) <= 0.0f) {
+        float up = fm_clampf(last * 0.16f, 0.0f, 1.0f) * 24.0f;   /* it climbs two octaves in six seconds */
+        x_queue(0.0f, 60.0f, 56.0f + up * x_rnd() + 14.0f * x_rnd(), 1, 2.6f, 0.45f, f[XF_AFTERGLOW] * X.glow * 1.50f, (2.0f * x_rnd() - 1.0f) * 0.85f);
+        X.at = 0.17f + 0.10f * x_rnd();
+    }
+    x_chord(-1.0f);
+}
+
+static inline void x_render(float *L, float *R)
+{
+    float l = 0.0f, r = 0.0f, a;
+    int i;
+    for (i = 0; i < X_NG; i++) {
+        xgrain_t *g = &X.g[i];
+        float s, w;
+        if (!g->on) continue;
+        g->ph += g->inc;
+        if (g->ph >= 1.0f) { g->on = 0; continue; }
+        s = fm_clampf((g->ph - 0.12f) * (1.0f / 0.30f), 0.0f, 1.0f);   /* (the slide, over the grain's first half) */
+        s = s * s * (3.0f - 2.0f * s);
+        g->fr += g->st0 + (g->st1 - g->st0) * s;
+        while (g->fr >= 1.0f) { g->l0 = g->l1; g->r0 = g->r1; dec_next2(&g->d, &g->l1, &g->r1); g->fr -= 1.0f; }
+        w = g->ph < g->pk ? g->ph / g->pk : (1.0f - g->ph) / (1.0f - g->pk);
+        w = w * w * (3.0f - 2.0f * w) * g->amp;
+        l += (g->l0 + (g->l1 - g->l0) * g->fr) * w * g->pl;
+        r += (g->r0 + (g->r1 - g->r0) * g->fr) * w * g->pr;
+    }
+    a = fm_fabsf(l) + fm_fabsf(r);
+    X.env += (a - X.env) * (a > X.env ? 0.0015f : 0.00008f);
+    X.gain += (fm_minf(1.0f, 0.40f / fm_maxf(X.env, 1e-4f)) - X.gain) * 0.0005f;
+    *L += l * X.gain;
+    *R += r * X.gain;
+}
+
 static void voice_strike(voice_t *v, int note, float m, float vel)
 {
     const gparams_t *p = &E.p;
@@ -544,6 +765,7 @@ static void note_on(int note, float m, float vel)
     int i, best = -1;
     uint32_t oldest = 0xFFFFFFFFu;
     if (!smp_n) return;
+    x_note(m, vel);
     for (i = 0; i < G_NV; i++) {        /* the same note struck again: the old one fades (a damper), the new one on its own voice */
         if (E.v[i].on && E.v[i].kill == 1 && E.v[i].pnote == note) { E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
         if (E.v[i].on && !E.v[i].kill && E.v[i].note == note) { E.v[i].kill = 2; E.v[i].held = 0; }
@@ -858,6 +1080,9 @@ static void run_commands(void)
             zero(rv_line, sizeof rv_line);
             zero(rs_buf, sizeof rs_buf);
             for (i = 0; i < NZ_N; i++) I.nz[i].on = 0;
+            for (i = 0; i < X_NG; i++) X.g[i].on = 0;
+            for (i = 0; i < X_NQ; i++) X.q[i].on = 0;
+            X.hn = 0; X.npc = 0; X.glow = 0.0f;
             zero(dl_buf, sizeof dl_buf);
             break;
         }
@@ -1201,6 +1426,7 @@ void g_render(float *lr, uint32_t n, float gain)
         g_rel = chunk_coef(exp_range(p->rel, 0.05f, 8.0f));
         scan_k = (1.0f - p->freeze) * (1.0f - p->freeze);
         instrument_chunk(p);
+        x_chunk(cn);
         {   /* INSTRUMENT, per chunk: the hammer's attack and knock, the metal's ping, the glass's ring fade */
             float hk_c = chunk_coef(0.045f), hkn_c = chunk_coef(0.007f), men_c = chunk_coef(0.25f),
                   gl_c = chunk_coef(1.4f + 2.0f * p->strings);
@@ -1388,6 +1614,7 @@ void g_render(float *lr, uint32_t n, float gain)
             L += gL * I.lev_g;
             R += gR * I.lev_g;
             }
+            x_render(&L, &R);           /* the grains that listen */
             if (mem_rec) {              /* MEMORY listens: the piano and its grains, at half the rate */
                 mem_h[mem_hw++ & 15u] = L + R;
                 if (E.mem_odd ^= 1u) {} else {

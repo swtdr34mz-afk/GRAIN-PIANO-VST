@@ -1,7 +1,7 @@
 # Changes
 
 ## Unreleased
-- New preset macros that keep the piano and add one clear thing: ECHO, OCTAVE, BOWED, REVERSE, PULSE, WIDE, INTIMATE, CASSETTE, STUTTER (no more washes)
+- New preset macros: grains that listen to what you play, beside the piano, always on the chord you hold. PRISM (a note opens into its overtones), LIQUID (the last chord slides into the new one), GHOSTS (what you played returns at half speed, retuned to the chord you hold now), MIRROR (every note answered by its reflection), AFTERGLOW (the chord rises out of the silence when you stop). They replace BLOOM, SHIMMER and the others
 
 ## 1.3
 - The preset arrows show as arrows on every system (they were ? symbols)
