@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.2
 - No more clicks when playing fast with both hands: 32 voices instead of 8, up to 64 grains, a note struck again fades out smoothly
 - The presets are gentler: the piano leads, the grains and textures bloom around it
 - The dampers' and pedal's sounds are quieter
