@@ -34,7 +34,7 @@ inline const uint8_t PRESET_K[NPRESET][NK] = {
 enum { K_PRISM = NK, K_LIQUID, K_GHOSTS, K_MIRROR, K_AFTERGLOW };
 inline const macro_t MACRO[NPRESET][2] = {
     {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"LIQUID", 1, {{K_LIQUID, 100, 0}}}},   /* CONCERT GRAND */
-    {{"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* FELT PIANO */
+    {{"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}, {"LIQUID", 1, {{K_LIQUID, 100, 0}}}},   /* FELT PIANO */
     {{"LIQUID", 1, {{K_LIQUID, 100, 0}}}, {"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}},   /* CLOUD */
     {{"PRISM", 1, {{K_PRISM, 100, 0}}}, {"AFTERGLOW", 1, {{K_AFTERGLOW, 100, 0}}}},   /* AURORA */
     {{"GHOSTS", 1, {{K_GHOSTS, 100, 0}}}, {"MIRROR", 1, {{K_MIRROR, 100, 0}}}},   /* MIDNIGHT RAIN */

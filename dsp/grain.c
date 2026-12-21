@@ -499,15 +499,16 @@ void g_shed(void)
  * before and the last 32 notes. Each grain is read from the soft recording nearest its own pitch (a real string, not a
  * note sped up), after the hammer, in stereo, and lands on the chord held when it sounds.
  *   PRISM      a note opens into its overtones, one after the other, each at its own place in the stereo
- *   LIQUID     the last chord's notes slide into the new one's, each to the nearest
- *   GHOSTS     what was played some seconds ago comes back at half speed, retuned to the chord held now
+ *   LIQUID     the last chord's notes slide into the new one's, each to the nearest, damped, under the piano
+ *   GHOSTS     the tune played some seconds ago comes back at half speed, struck, as from the next room, on the chord
+ *              held now
  *   MIRROR     each note is answered by its reflection around the middle of the playing: up is down
  *   AFTERGLOW  silent while the hands play; in the gaps the chord rises out of the silence, octave by octave */
 #define X_NG 72
 #define X_NQ 96
 #define X_NH 32
-typedef struct { uint8_t on; dec_t d; float l0, r0, l1, r1, fr, st0, st1, ph, inc, pk, amp, pl, pr; } xgrain_t;
-typedef struct { uint8_t on, fit; float t, m0, m1, dur, pk, amp, pan; } xev_t;
+typedef struct { uint8_t on; dec_t d; float l0, r0, l1, r1, fr, st0, st1, ph, inc, pk, amp, pl, pr, lc, zl, zr; } xgrain_t;
+typedef struct { uint8_t on, fit, hard; float t, m0, m1, dur, pk, amp, pan, lp; } xev_t;   /* hard: with the hammer; lp: a low-pass (Hz) */
 static struct {
     xgrain_t g[X_NG];
     xev_t q[X_NQ];
@@ -562,16 +563,18 @@ static float x_fit(float t)
     return best;
 }
 
-static void x_queue(float t, float m0, float m1, int fit, float dur, float pk, float amp, float pan)
+static xev_t *x_queue(float t, float m0, float m1, int fit, float dur, float pk, float amp, float pan)
 {
     int i;
     for (i = 0; i < X_NQ; i++) {
         xev_t *q = &X.q[i];
         if (q->on) continue;
         q->t = t; q->m0 = m0; q->m1 = m1; q->fit = (uint8_t)fit; q->dur = dur; q->pk = pk; q->amp = amp; q->pan = pan;
+        q->hard = 0; q->lp = 20000.0f;
         q->on = 1;
-        return;
+        return q;
     }
+    return 0;
 }
 
 static void x_fire(const xev_t *q)
@@ -590,12 +593,14 @@ static void x_fire(const xev_t *q)
     r = smp_ratio;
     g->st0 = r * fm_exp2f((m0 - (float)smp_e[e].root) * (1.0f / 12.0f));
     g->st1 = r * fm_exp2f((m1 - (float)smp_e[e].root) * (1.0f / 12.0f));
-    ip = (uint32_t)((0.07f + 0.10f * x_rnd()) * SR);     /* past the hammer */
+    ip = q->hard ? 0u : (uint32_t)((0.07f + 0.10f * x_rnd()) * SR);     /* past the hammer (or with it) */
     span = (uint32_t)(q->dur * SR * fm_maxf(g->st0, g->st1)) + 8u;
     if (ip + span >= smp_e[e].len) ip = smp_e[e].len > span + 1u ? smp_e[e].len - span - 1u : 0u;
     dec_seek(&g->d, e, ip);
     dec_next2(&g->d, &g->l0, &g->r0);
     dec_next2(&g->d, &g->l1, &g->r1);
+    g->lc = q->lp >= 16000.0f ? 1.0f : 1.0f - fm_expf(-6.2831853f * q->lp / SR);
+    g->zl = g->zr = 0.0f;
     g->fr = 0.0f; g->ph = 0.0f; g->pk = q->pk;
     g->inc = 1.0f / (q->dur * SR);
     g->amp = q->amp * (1.0f / 32768.0f);
@@ -630,8 +635,9 @@ static void x_note(float m, float vel)
             if (d > 0.3f && d < bd) { bd = d; best = X.h[j].m; }
         }
         if (bd < 9.4f) {
-            x_queue(0.0f, best, m, 0, 1.5f, 0.30f, f[XF_LIQUID] * v * 1.70f, side * 0.35f);
-            x_queue(0.05f, best + 12.0f, m + 12.0f, 0, 1.7f, 0.36f, f[XF_LIQUID] * v * 0.75f, -side * 0.6f);
+            /* damped: under the new chord, not over it (a wide slide more than a small one) */
+            xev_t *q = x_queue(0.0f, best, m, 0, 1.6f, 0.34f, f[XF_LIQUID] * v * 1.35f * (1.0f - 0.055f * bd), side * 0.45f);
+            if (q) q->lp = 1100.0f;
         }
     }
     if (f[XF_MIRROR] > 0.0f && X.hn > 0u) {
@@ -662,7 +668,7 @@ static void x_chunk(uint32_t cn)
         x_fire(q);
     }
     for (i = 0; i < G_NV; i++) if (E.v[i].on && E.v[i].held && !E.v[i].kill) held = 1;
-    if (f[XF_GHOSTS] > 0.0f && X.hn > 3u && last < 14.0f && (X.gt -= dt) <= 0.0f) {
+    if (f[XF_GHOSTS] > 0.0f && X.hn > 3u && last < 7.0f && (X.gt -= dt) <= 0.0f) {
         uint32_t lo = X.hn > X_NH ? X.hn - X_NH : 0u, a, b;
         float gap = 0.4f;
         if (X.gi < lo || X.gi >= X.hn || X.now - X.h[X.gi % X_NH].t < 2.0) {   /* back to the start of what it knows */
@@ -670,18 +676,29 @@ static void x_chunk(uint32_t cn)
             if (X.now - X.h[lo % X_NH].t < 2.0) { X.gt = 0.25f; goto glow; }
         }
         a = X.gi % X_NH; b = (X.gi + 1u) % X_NH;
-        x_queue(0.0f, X.h[a].m, X.h[a].m + ((X.gi % 3u) == 2u ? 12.0f : 0.0f), 1, 2.3f, 0.30f,
-                f[XF_GHOSTS] * (0.4f + 0.6f * X.h[a].vel) * 1.20f * fm_clampf((14.0f - last) * 0.2f, 0.0f, 1.0f),
-                (X.gi & 1u) ? 0.75f : -0.75f);
+        {   /* the tune only: of notes struck together the highest; with its hammer, from the next room */
+            int top = 1;
+            uint32_t q;
+            for (q = lo; q < X.hn; q++) {
+                double d = X.h[q % X_NH].t - X.h[a].t;
+                if (d > -0.09 && d < 0.09 && X.h[q % X_NH].m > X.h[a].m + 0.1f) top = 0;
+            }
+            if (top) {
+                xev_t *e = x_queue(0.0f, X.h[a].m, X.h[a].m, 1, 1.5f, 0.012f,
+                                   f[XF_GHOSTS] * (0.4f + 0.6f * X.h[a].vel) * 1.35f * fm_clampf((7.0f - last) * 0.4f, 0.0f, 1.0f),
+                                   (X.gi & 1u) ? 0.8f : -0.8f);
+                if (e) { e->hard = 1; e->lp = 1500.0f; }
+            }
+        }
         if (X.gi + 1u < X.hn) gap = 2.0f * (float)(X.h[b].t - X.h[a].t);
-        X.gt = fm_clampf(gap, 0.13f, 1.2f);
+        X.gt = gap < 0.12f ? 0.0f : fm_minf(gap, 1.6f);
         X.gi++;
     }
 glow:
     X.glow = last > 0.45f && last < (held ? 14.0f : 9.0f) ? fm_minf(1.0f, X.glow + dt / 1.3f) : fm_maxf(0.0f, X.glow - dt / 0.5f);
     if (f[XF_AFTERGLOW] > 0.0f && X.glow > 0.02f && X.npc > 0 && (X.at -= dt) <= 0.0f) {
         float up = fm_clampf(last * 0.16f, 0.0f, 1.0f) * 24.0f;   /* it climbs two octaves in six seconds */
-        x_queue(0.0f, 60.0f, 56.0f + up * x_rnd() + 14.0f * x_rnd(), 1, 2.6f, 0.45f, f[XF_AFTERGLOW] * X.glow * 1.50f, (2.0f * x_rnd() - 1.0f) * 0.85f);
+        x_queue(0.0f, 60.0f, 67.0f + 0.7f * up * x_rnd() + 12.0f * x_rnd(), 1, 2.6f, 0.45f, f[XF_AFTERGLOW] * X.glow * 1.50f, (2.0f * x_rnd() - 1.0f) * 0.85f);
         X.at = 0.17f + 0.10f * x_rnd();
     }
     x_chord(-1.0f);
@@ -703,8 +720,10 @@ static inline void x_render(float *L, float *R)
         while (g->fr >= 1.0f) { g->l0 = g->l1; g->r0 = g->r1; dec_next2(&g->d, &g->l1, &g->r1); g->fr -= 1.0f; }
         w = g->ph < g->pk ? g->ph / g->pk : (1.0f - g->ph) / (1.0f - g->pk);
         w = w * w * (3.0f - 2.0f * w) * g->amp;
-        l += (g->l0 + (g->l1 - g->l0) * g->fr) * w * g->pl;
-        r += (g->r0 + (g->r1 - g->r0) * g->fr) * w * g->pr;
+        g->zl += g->lc * (g->l0 + (g->l1 - g->l0) * g->fr - g->zl);
+        g->zr += g->lc * (g->r0 + (g->r1 - g->r0) * g->fr - g->zr);
+        l += g->zl * w * g->pl;
+        r += g->zr * w * g->pr;
     }
     a = fm_fabsf(l) + fm_fabsf(r);
     X.env += (a - X.env) * (a > X.env ? 0.0015f : 0.00008f);
