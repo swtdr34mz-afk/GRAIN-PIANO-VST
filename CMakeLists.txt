@@ -66,7 +66,7 @@ juce_add_plugin(GrainPiano
     BLUETOOTH_PERMISSION_ENABLED TRUE
     BLUETOOTH_PERMISSION_TEXT "GRAIN PIANO uses Bluetooth to connect Bluetooth MIDI keyboards and controllers.")
 
-set(GP_DATA res/piano.bin fonts/ChakraPetch-Bold.ttf fonts/ChakraPetch-SemiBold.ttf fonts/ChakraPetch-Medium.ttf
+set(GP_DATA res/piano.idx res/piano.flac fonts/ChakraPetch-Bold.ttf fonts/ChakraPetch-SemiBold.ttf fonts/ChakraPetch-Medium.ttf
     res/swtdr34mz-tag.png)
 juce_add_binary_data(GPData SOURCES ${GP_DATA})
 set(GP_SOURCES src/PluginProcessor.cpp src/PluginEditor.cpp src/Params.cpp)

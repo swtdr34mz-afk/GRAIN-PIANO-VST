@@ -2,6 +2,8 @@
  * Copyright (C) 2026 swtdr34mz */
 /* GRAIN PIANO's tests, without a DAW: every preset sounds (finite, never above -3 dBFS), a long RELEASE really rings,
  * two instances share nothing, the scales and the split, the project's state, the LOOP, the idle rest, the window. */
+#include <vector>
+#include <cstring>
 #include "../src/PluginEditor.h"
 #include "../src/WindowSize.h"
 #include <iostream>
@@ -62,6 +64,121 @@ int main()
         for (int n : { 48, 60, 72 }) r.on(n, 127);
         r.blocks(300);
         CHECK(r.finite && r.peak <= 0.7080f && r.energy > 1.0, juce::String(gp::PRESET_NAME[pr]) + ": both macros up");
+    }
+    /* the piano: all 30 notes x 4 layers, stereo, decoded and taken by the engine */
+    {
+        GpPianoData d;
+        uint32_t n = 0;
+        if (d.size >= 16) std::memcpy(&n, d.blob.get() + 4, 4);
+        auto e = std::make_unique<gp::Engine>();   /* (on the heap: it is big) */
+        e->g_init();
+        CHECK(n == 152 && d.size > 100000000u && e->g_samples(d.blob.get(), d.size) == 1,
+              "the piano: " + juce::String((int)n) + " samples (120 notes, 32 sounds), " + juce::String((int)(d.size >> 20)) + " MB, taken");
+    }
+    /* the HALO in the SCALE: C minor, a major third over C, D and Eb lands on the scale's third */
+    {
+        auto e = std::make_unique<gp::Engine>();
+        e->g_init();
+        const auto &sc = gp::SCALES[2];     /* MINOR */
+        e->E.p.sn = (uint8_t)sc.n; e->E.p.sper = sc.period; e->E.p.sbase = 60.0f;
+        for (int i = 0; i < sc.n; ++i) e->E.p.sc[i] = sc.c[i];
+        const float a1 = e->snap_iv(60.0f, 4.0f), a2 = e->snap_iv(62.0f, 4.0f), a3 = e->snap_iv(63.0f, 4.0f),
+                    a4 = e->snap_iv(67.0f, 11.0f), a5 = e->snap_iv(60.0f, 12.0f);
+        CHECK(std::abs(a1 - 3) < 0.01f && std::abs(a2 - 3) < 0.01f && std::abs(a3 - 4) < 0.01f && std::abs(a4 - 10) < 0.01f &&
+                  std::abs(a5 - 12) < 0.01f,
+              "HALO in C minor: +" + juce::String(a1) + " +" + juce::String(a2) + " +" + juce::String(a3) + " +" + juce::String(a4) + " +" + juce::String(a5));
+    }
+    /* PERFORM: all four up, every preset: finite and guarded; each alone changes the sound a lot */
+    for (int pr = 0; pr < NPRESET; ++pr) {
+        GpProcessor p;
+        p.setCurrentProgram(pr);
+        for (int w = gpx::X_W1; w <= gpx::X_W4; ++w) p.setValue(w, 100);
+        Run r(p);
+        for (int n : { 48, 60, 72 }) r.on(n, 127);
+        r.blocks(300);
+        CHECK(r.finite && r.peak <= 0.7080f && r.energy > 1.0, juce::String(gp::PRESET_NAME[pr]) + ": PERFORM all up");
+    }
+    for (int w = 0; w < gp::NWORLD; ++w) {
+        auto render = [&](int v) {
+            GpProcessor p;
+            p.setCurrentProgram(0);
+            p.setValue(gpx::X_W1 + w, v);
+            p.prepareToPlay(44100.0, 512);
+            juce::AudioBuffer<float> b(2, 512);
+            juce::MidiBuffer m;
+            std::vector<float> out;
+            m.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
+            m.addEvent(juce::MidiMessage::noteOn(1, 67, (juce::uint8)100), 0);
+            for (int k = 0; k < 250; ++k) {
+                b.clear(); p.processBlock(b, m); m.clear();
+                for (int i = 0; i < 512; ++i) out.push_back(b.getSample(0, i) + b.getSample(1, i));
+            }
+            return out;
+        };
+        const auto a0 = render(0), a1 = render(100);
+        auto spec = [](const std::vector<float> &x, double &lo, double &hi, double &all) {   /* loudness, highs, steadiness */
+            lo = hi = all = 0.0;
+            for (size_t i = 1; i < x.size(); ++i) { all += (double)x[i] * x[i]; hi += (double)(x[i] - x[i - 1]) * (x[i] - x[i - 1]); }
+            lo = all > 0 ? hi / all : 0.0;
+        };
+        double b0, h0, e0, b1, h1, e1;
+        spec(a0, b0, h0, e0); spec(a1, b1, h1, e1);
+        double d = 0.0;
+        for (size_t i = 0; i < a0.size(); ++i) d += (double)(a1[i] - a0[i]) * (a1[i] - a0[i]);
+        const double rel = d / std::max(1e-9, e0);
+        CHECK(rel > 0.5, juce::String(gp::WORLD[w].name) + ": up, a different world (change " + juce::String(rel, 2) +
+                              ", brightness " + juce::String(b0, 3) + " -> " + juce::String(b1, 3) + ")");
+    }
+    /* INSTRUMENT: each knob changes the piano; all at 0 and all at 100 on every preset stay finite and guarded */
+    {
+        auto render = [&](int prog, std::initializer_list<std::pair<int, int>> set, bool pedal) {
+            GpProcessor p;
+            p.setCurrentProgram(prog);
+            for (auto &kv : set) p.setValue(kv.first, kv.second);
+            p.prepareToPlay(44100.0, 512);
+            juce::AudioBuffer<float> b(2, 512);
+            juce::MidiBuffer m;
+            std::vector<float> out;
+            if (pedal) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+            for (int n : { 48, 55, 64 }) m.addEvent(juce::MidiMessage::noteOn(1, n, (juce::uint8)90), 1);
+            bool fin = true;
+            for (int k = 0; k < 260; ++k) {
+                if (k == 60) for (int n : { 48, 55, 64 }) m.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+                if (k == 200 && pedal) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+                b.clear(); p.processBlock(b, m); m.clear();
+                for (int i = 0; i < 512; ++i) {
+                    const float l = b.getSample(0, i), r = b.getSample(1, i);
+                    if (!std::isfinite(l) || !std::isfinite(r) || std::abs(l) > 0.708f || std::abs(r) > 0.708f) fin = false;
+                    out.push_back(l); out.push_back(r);
+                }
+            }
+            return std::make_pair(out, fin);
+        };
+        auto diff = [](const std::vector<float> &a, const std::vector<float> &b) {
+            double d = 0.0, e = 0.0;
+            for (size_t i = 0; i < a.size(); ++i) { d += (double)(a[i] - b[i]) * (a[i] - b[i]); e += (double)a[i] * a[i]; }
+            return d / std::max(1e-9, e);
+        };
+        const auto base = render(0, {}, true);
+        const int ks[6] = { gpx::X_TUNE, gpx::X_BODY, gpx::X_STRINGS, gpx::X_HAMMER, gpx::X_RESON, gpx::X_CHAR };
+        for (int k : ks) {
+            const auto up = render(0, { { k, 100 } }, true), zero = render(0, { { k, 0 } }, true);
+            const double d = std::max(diff(base.first, up.first), diff(base.first, zero.first));
+            CHECK(up.second && zero.second && d > 0.02, gpx::paramName(k) + ": changes the piano (" + juce::String(d, 3) + "), finite, guarded");
+        }
+        for (int pr = 0; pr < NPRESET; ++pr) {
+            const auto hi = render(pr, { { gpx::X_TUNE, 100 }, { gpx::X_BODY, 100 }, { gpx::X_STRINGS, 100 }, { gpx::X_HAMMER, 100 }, { gpx::X_RESON, 100 }, { gpx::X_CHAR, 100 } }, true);
+            const auto lo = render(pr, { { gpx::X_TUNE, 0 }, { gpx::X_BODY, 0 }, { gpx::X_STRINGS, 0 }, { gpx::X_HAMMER, 0 }, { gpx::X_RESON, 0 }, { gpx::X_CHAR, 0 } }, false);
+            CHECK(hi.second && lo.second, juce::String(gp::PRESET_NAME[pr]) + ": INSTRUMENT all up / all down: finite, guarded");
+        }
+        /* RESONANCE with the pedal: after the keys, the strings still ring (more than without) */
+        {
+            const auto r0 = render(0, { { gpx::X_RESON, 0 }, { gp::K_MIX, 0 }, { gp::K_RMIX, 0 }, { gp::K_DELAY, 0 } }, true);
+            const auto r1 = render(0, { { gpx::X_RESON, 100 }, { gp::K_MIX, 0 }, { gp::K_RMIX, 0 }, { gp::K_DELAY, 0 } }, true);
+            double e0 = 0.0, e1 = 0.0;
+            for (size_t i = 120 * 1024; i < 190 * 1024; ++i) { e0 += (double)r0.first[i] * r0.first[i]; e1 += (double)r1.first[i] * r1.first[i]; }
+            CHECK(e1 > e0 * 1.15, "RESONANCE 100 with the pedal: the strings ring along (" + juce::String(e1 / std::max(1e-9, e0), 2) + "x)");
+        }
     }
     /* RELEASE at its top: a second after letting go the note still rings */
     {

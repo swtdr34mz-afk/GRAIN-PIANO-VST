@@ -28,6 +28,17 @@ int main(int argc, char **argv)
     const bool lit = argc > 4 && juce::String(argv[4]).getIntValue() != 0;
     GpProcessor proc;
     proc.setCurrentProgram(prog);
+    if (auto *w = std::getenv("GP_PERFORM")) {  /* "melt,scatter,infinite,rust" (0..100) */
+        auto t = juce::StringArray::fromTokens(w, ",", "");
+        for (int i = 0; i < 4 && i < t.size(); ++i) proc.setValue(gpx::X_W1 + i, t[i].getIntValue());
+    }
+    if (auto *w = std::getenv("GP_SET")) {      /* "tuning=60,body=20" (parameter ids) */
+        for (auto &t : juce::StringArray::fromTokens(w, ",", ""))
+            for (int i = 0; i < gpx::NPARAM; ++i)
+                if (gpx::exists(i) && gpx::paramId(i) == t.upToFirstOccurrenceOf("=", false, false))
+                    proc.setValue(i, t.fromFirstOccurrenceOf("=", false, false).getIntValue());
+    }
+    const bool pedal = std::getenv("GP_PEDAL") != nullptr;   /* the pedal as a pianist uses it: lifted at each chord */
     proc.prepareToPlay(44100.0, 512);
     if (out.endsWithIgnoreCase(".wav")) {
         const int total = (int)(scale * 44100.0f / 512.0f);
@@ -36,6 +47,10 @@ int main(int argc, char **argv)
         const int chords[4][3] = { { 48, 55, 64 }, { 45, 52, 60 }, { 41, 48, 57 }, { 43, 50, 59 } };
         for (int b = 0; b < total; ++b) {
             const int per = total / 5, c = b / juce::jmax(1, per);
+            if (pedal && b % juce::jmax(1, per) == 0 && c < 5) {
+                midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+                if (c < 4) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 40);
+            }
             if (b % juce::jmax(1, per) == 0 && c < 4) for (int n : chords[c]) midi.addEvent(juce::MidiMessage::noteOn(1, n, (juce::uint8)90), 0);
             if (b % juce::jmax(1, per) == per - 8 && c < 4) for (int n : chords[c]) midi.addEvent(juce::MidiMessage::noteOff(1, n), 0);
             buf.clear();

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 swtdr34mz */
-/* GRAIN PIANO's sound engine: one instrument, a sampled grand piano (the Salamander Grand Piano V3, nine notes, as CHORD RUN's,
- * carried in the image) that a granulator reads in grains, straight from the samples in the flash.
+/* GRAIN PIANO's sound engine: one instrument, a sampled grand piano (the Salamander Grand Piano V3; in the plugin
+ * all 30 notes in four velocity layers, stereo) that a granulator reads in grains, straight from the samples.
  * Eight voices; each plays the piano note itself (the dry piano) and sends grains out of the same sample, at the
  * note's pitch, from a position that scans through the sample or stands still (FREEZE). Then a tone filter, a soft
  * "felt", a ping-pong delay and a reverb of variable size.
@@ -33,10 +33,18 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
                                          * cloud wanders through the phrase */
     float bpm, swing, pump;             /* PULSE: tempo (an outside MIDI clock wins: g_tempo), swing, the pumping */
     uint8_t ltarget, halo, tex, press, pulse;   /* LFO_*, HALO_*, TEX_*, PRESS_*, PULSE_* */
+    /* (plugin) the SCALE the keys play in: the HALO's and SPRAY's intervals land on its steps. sn 0: as they are */
+    uint8_t sn;
+    float sper, sbase, sc[13];          /* its period and steps (cents), its root (MIDI) */
+    /* (plugin) INSTRUMENT, each 0..1: TUNING (perfect .. old, honky-tonk), BODY (an upright
+    * .. a concert grand, 0.5 as recorded), STRINGS (steel .. bronze .. glass), HAMMER (as recorded .. wood .. metal),
+     * RESONANCE (the strings ringing along, the dampers' and the pedal's sounds), CHARACTER (each key its own) */
+    float tune, body, strings, hammer, reson, chr;
 } gparams_t;
 
 void g_init(void);
-/* the piano's samples (res/piano.bin, tools/make_piano.py: "PNO1"); 1 = taken, 0 = none there */
+/* the piano's samples ("PNO2": res/piano.idx + the frames of res/piano.flac, tools/make_piano.py); 1 = taken, 0 = none;
+ * the data stays the caller's and must outlive the engine */
 int g_samples(const uint8_t *p, uint32_t len);
 void g_params(const gparams_t *p);
 /* a note: id names it (the same id again strikes it again; g_note_off lets it go), pitch in MIDI semitones, fractions
@@ -61,6 +69,7 @@ int g_seq_event(int i, float *where, int *kind, float *pitch);
 uint32_t g_seq_fired(void);             /* notes the loop has played back since the start (the host's checks) */
 void g_all_off(void);                   /* every note released (they fade) */
 void g_panic(void);                     /* silence now */
+void g_pedal(int down);                 /* (plugin) the sustain pedal: the strings ring along, its sound */
 void g_render(float *lr, uint32_t n, float gain);   /* (the plugin: floats, -1..1 at gain 1) */
 void g_shed(void);                      /* the render ran late: fewer grains for a while (audio interrupt) */
 

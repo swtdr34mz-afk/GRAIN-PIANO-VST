@@ -10,6 +10,8 @@ namespace gpx {
 
 enum {
     X_SCALE = gp::NK, X_ROOT, X_KEYS, X_SOCT, X_SPOINT, X_SLSC, X_LEN, X_QUANT, X_CLICK, X_TEMPO, X_MEMORY, X_VOLUME,
+    X_W1, X_W2, X_W3, X_W4,          /* PERFORM: gp::WORLD's four macros */
+    X_TUNE, X_BODY, X_STRINGS, X_HAMMER, X_RESON, X_CHAR,   /* INSTRUMENT */
     NPARAM
 };
 
