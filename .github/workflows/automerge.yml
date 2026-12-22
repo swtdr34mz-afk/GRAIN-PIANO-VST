@@ -29,11 +29,11 @@ jobs:
         run: gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=mac' --silent
 
   merge:
-    # (also when the label 'hold' comes off a PR whose build is already green: nothing else would start the merge then)
+    # (also when the label 'hold' comes off, or a draft is made ready, with the build already green: nothing else would start the merge then)
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success') ||
-      (github.event_name == 'pull_request' && github.event.action == 'unlabeled' && github.event.label.name == 'hold' &&
+      (github.event_name == 'pull_request' && ((github.event.action == 'unlabeled' && github.event.label.name == 'hold') || github.event.action == 'ready_for_review') &&
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     concurrency: automerge-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
