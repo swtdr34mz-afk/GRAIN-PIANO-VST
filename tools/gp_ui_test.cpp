@@ -396,6 +396,63 @@ int main()
         const double r0 = ring(0.0f, false), rh = ring(0.45f, false), r1 = ring(1.0f, false), rc = ring(1.0f, true);
         CHECK(r0 < rh * 0.5 && rh < r1 * 0.5 && rc > r0 * 4.0 && rc < r1, "the pedal: none < half < whole; pressed just after the key, it catches the note");
     }
+    /* PANIC: a loud held chord on every preset, all effects long: silent within 60 ms, no click, stays silent, plays again;
+     * without PANIC every preset is quiet 9 s after the keys, the rain and the sea too */
+    for (int pr = 0; pr < NPRESET; ++pr) {
+        GpProcessor p;
+        p.setCurrentProgram(pr);
+        p.prepareToPlay(44100.0, 256);
+        juce::AudioBuffer<float> b(2, 256);
+        juce::MidiBuffer m;
+        float pk = 0.0f, last = 0.0f, jump = 0.0f;
+        auto go = [&](int n) { pk = 0.0f; for (int k = 0; k < n; ++k) { b.clear(); p.processBlock(b, m); m.clear();
+            for (int i = 0; i < 256; ++i) { const float x = b.getSample(0, i); pk = std::max(pk, std::abs(x)); jump = std::max(jump, std::abs(x - last)); last = x; } } return pk; };
+        auto chord = [&](bool on) { for (int n : { 40, 52, 59, 64 }) m.addEvent(on ? juce::MidiMessage::noteOn(1, n, (juce::uint8)100) : juce::MidiMessage::noteOff(1, n), 0); };
+        m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+        chord(true);
+        go(340);
+        const float before = jump;
+        jump = 0.0f;
+        if (pr & 1) m.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0); else p.panic();
+        go(10);
+        const float j = jump, quiet = go(400);
+        chord(true);
+        const float again = go(100);
+        m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+        chord(false);
+        const float loud = go(20);
+        go(1530);
+        const float tail = go(20);
+        CHECK(quiet < 1e-4f && again > 0.05f && j <= before * 1.05f && tail < 0.012f * std::max(loud, again),
+              juce::String(gp::PRESET_NAME[pr]) + ": PANIC silent (" + juce::String(quiet, 6) + "), plays again (" + juce::String(again, 2) + "); 9 s after the keys "
+                  + juce::String(juce::Decibels::gainToDecibels(tail / std::max(loud, again)), 0) + " dB");
+    }
+    /* LOW SPLIT: starts at C2, off; below it one note at a time, the pedal too, above it chords; the dry bass sends no grains */
+    {
+        GpProcessor d;
+        CHECK(d.value(gpx::X_LPOINT) == 48 && d.value(gpx::X_LOW) == 0 && gpx::valueText(gpx::X_LPOINT, 48) == "C2", "LOW SPLIT: off, its point starts at C2");
+        GpPianoData pd;
+        for (int mode : { (int)LOW_BASS, (int)LOW_DRY }) {
+            auto e = std::make_unique<gp::Engine>();
+            e->g_init();
+            e->g_samples(pd.blob.get(), pd.size);
+            int k[gp::NK] = {};
+            for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[2][i];
+            auto p = gp::makeParams(k, 2, 90.0f);
+            p.body = 0.5f; p.low = (uint8_t)mode; p.lowpt = 48; p.lowg = 1.0f;
+            e->g_params(&p);
+            float buf[128];
+            e->g_pedal(1);
+            for (int n : { 36, 40, 43, 47 }) { e->g_note_on(n, (float)n, 0.8f); for (int b = 0; b < 200; ++b) e->g_render(buf, 64, 1.0f); }
+            int lows = 0, highs = 0, ng = 0, which = 0;
+            for (auto &v : e->E.v) if (v.on && !v.kill) { ++lows; which = v.note; ng += v.ng; }
+            for (int n : { 48, 60, 64, 67 }) e->g_note_on(n, (float)n, 0.8f);
+            for (int b = 0; b < 200; ++b) e->g_render(buf, 64, 1.0f);
+            for (auto &v : e->E.v) if (v.on && !v.kill && v.note >= 48) ++highs;
+            CHECK(lows == 1 && which == 47 && highs == 4 && (ng > 0) == (mode == LOW_BASS),
+                  juce::String(mode == LOW_DRY ? "DRY BASS" : "BASS") + ": " + juce::String(lows) + " bass note, " + juce::String(highs) + " above, grains " + juce::String(ng));
+        }
+    }
     /* the limiter: ten notes as hard as they go, VOLUME up: never above -3 dBFS, and no flattened peaks */
     {
         GpProcessor p;
@@ -525,7 +582,7 @@ int main()
         /* every knob has a name, sits inside the panel, and none overlaps another */
         auto &panel = ed->getPanel();
         bool inside = true, apart = true;
-        for (int pg = 0; pg < 8; ++pg) {             /* every page: its light columns inside the panel, none on another */
+        for (int pg = 0; pg < 11; ++pg) {             /* every page: its light columns inside the panel, none on another */
             panel.showPage(pg);
             for (auto *k : panel.knobs) {
                 if (!k->isVisible()) continue;

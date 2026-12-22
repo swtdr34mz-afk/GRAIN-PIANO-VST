@@ -150,7 +150,7 @@ void GpProcessor::applyParams(bool force)
         if (v == sent[(size_t)p]) continue;
         if (p == X_MEMORY && sent[(size_t)p] != -1000) eng->g_memory(v);
         sent[(size_t)p] = v;
-        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_CHAR)) knobs = true;
+        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_LLEV)) knobs = true;
         if (p == X_LEN || p == X_QUANT || p == X_CLICK) loop = true;
     }
     if (program.load() != sentProgram) { sentProgram = program.load(); knobs = true; }   /* (another preset's macros) */
@@ -169,6 +169,8 @@ void GpProcessor::applyParams(bool force)
         gpar.tune = (float)sent[X_TUNE] * 0.01f; gpar.body = (float)sent[X_BODY] * 0.01f;
         gpar.strings = (float)sent[X_STRINGS] * 0.01f; gpar.hammer = (float)sent[X_HAMMER] * 0.01f;
         gpar.reson = (float)sent[X_RESON] * 0.01f; gpar.chr = (float)sent[X_CHAR] * 0.01f;
+        gpar.low = (uint8_t)sent[X_LOW]; gpar.lowpt = (uint8_t)sent[X_LPOINT];
+        gpar.lowg = juce::Decibels::decibelsToGain((float)(sent[X_LLEV] - 50) * 0.24f);
         eng->g_params(&gpar);
     }
     if (loop)
@@ -246,10 +248,22 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
     float wh = 0.0f;
     eng->g_seq_state(&pl, &rc, &wh, &bar);
 
+    /* PANIC, a: a short fade; b: the engine cleared, silence until its last samples are out; then on */
+    if (panicReq.exchange(false)) panicState = 1;
+    else if (panicState == 1 && panicG <= 0.0f) {
+        if (pl || rc) eng->g_seq(SEQ_STOP);
+        eng->g_panic();
+        for (auto &h : held) h = Held{};
+        sustain = false;
+        previewOn = -1;
+        panicState = 2;
+        panicLeft = getLatencySamples() + 256;
+    }
+
     /* nothing playing, nothing coming and a second of silence behind: the engine rests (no CPU while idle) */
     bool anyHeld = false;
     for (auto &h : held) anyHeld |= h.on;
-    if (midi.isEmpty() && !anyHeld && !pl && !rc && previewOn < 0 && previewReq.load() < 0 && value(gpx::X_MEMORY) == 0 &&
+    if (midi.isEmpty() && !anyHeld && !pl && !rc && previewOn < 0 && previewReq.load() < 0 && panicState == 0 && value(gpx::X_MEMORY) == 0 &&
         quietSamples > (int64_t)(2.0 * fs)) {
         buffer.clear();
         fillView();
@@ -285,7 +299,8 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
             eng->g_pedal_pos((float)msg.getControllerValue() / 127.0f);
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on && held[(size_t)n].sustained) { held[(size_t)n] = Held{}; eng->g_note_off(n); }
-        } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+        } else if (msg.isAllSoundOff()) panicReq.store(true);   /* (CC 120: the DAW's own panic) */
+        else if (msg.isAllNotesOff()) {
             for (auto &h : held) h = Held{};
             sustain = false;
             eng->g_pedal(0);
@@ -341,6 +356,12 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
             const float g = (float)(laSum / laN);   /* the oldest in the window comes out now */
             x[0] = juce::jlimit(-CEIL, CEIL, laL[(size_t)laAt] * g);
             x[1] = juce::jlimit(-CEIL, CEIL, laR[(size_t)laAt] * g);
+        }
+        if (panicState != 0) {
+            if (panicState == 1) panicG = juce::jmax(0.0f, panicG - 125.0f / (float)fs);
+            else if (panicState == 2) { if (--panicLeft <= 0) { panicState = 3; for (int c = 0; c < 2; ++c) dcX[c] = dcY[c] = hfLp[c] = 0.0f; } }
+            else if ((panicG += 500.0f / (float)fs) >= 1.0f) { panicG = 1.0f; panicState = 0; }
+            x[0] *= panicG; x[1] *= panicG;
         }
         if (outR) { outL[i] = x[0]; outR[i] = x[1]; }
         else outL[i] = 0.5f * (x[0] + x[1]);

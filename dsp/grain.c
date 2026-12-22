@@ -246,6 +246,7 @@ typedef struct {
     uint8_t kill, pheld;                /* 1: taken for another note: it fades out first (no click), then pnote;
                                          * 2: let go for good (struck again elsewhere): it fades out, then off; 3: slowly */
     float kfs;                          /* kf, smoothed per sample (no steps) */
+    uint8_t low, plow;                  /* LOW SPLIT: a bass note (LOW_*); the next one's */
     uint16_t note, pnote;               /* the note's id, the next one's */
     float m, pm, pvel, kf;              /* the pitch (MIDI, fractions too), the next note's pitch and velocity; the fade */
     float press, ptarget, sw;           /* the key's pressure (gliding to ptarget), SWELL's gain from it this chunk */
@@ -294,6 +295,8 @@ static struct {
     uint32_t glimit, gcalm;             /* grains allowed now (g_shed lowers it, a calm second raises it again) */
     uint32_t rb_busy;                   /* the backwards buffers in use (bits) */
     uint8_t rev_born;                   /* a backwards grain born this chunk (one a chunk: its decoding takes time) */
+    float txf;                          /* the texture's own fade: it goes when the playing has gone */
+    float lowz[2];                      /* the dry bass's tone filter */
     float act;                          /* how much is being played, 0..1, smoothed (the texture's REACT) */
     /* the textures */
     float tx_lp[4], tx_vl[2], tx_hp[2], tx_svl[2], tx_svb[2], tx_ph, tx_ph2, tx_walk, tx_gust, tx_env[2];
@@ -476,6 +479,7 @@ void g_init(void)
     X.gain = 1.0f; X.mid = 60.0f;
     zero(&d, sizeof d);
     d.tone = 0.7f; d.dyn = 0.6f; d.mix = 0.3f; d.size = 0.5f; d.dens = 0.3f; d.pos = 0.2f; d.rel = 0.4f; d.pedal = 0.4f;
+    d.lowg = 1.0f; d.lowpt = 48;
     d.lrate = 0.3f; d.rsize = 0.5f; d.rmix = 0.3f; d.body = 0.5f;
     pbuf[0] = pbuf[1] = d;
     E.p = d;
@@ -789,16 +793,23 @@ static void note_on(int note, float m, float vel)
 {
     int i, best = -1, low = -1;
     float bl = 1e9f;
+    uint8_t bass = E.p.low && (note & 0x7FFF) < (int)E.p.lowpt ? E.p.low : (uint8_t)LOW_OFF;
     if (!smp_n) return;
-    x_note(m, vel);
+    if (bass != LOW_DRY) x_note(m, vel);
+    if (bass)                           /* one bass note at a time: the one before ends, softly, the pedal or not */
+        for (i = 0; i < G_NV; i++) {
+            if (!E.v[i].on || E.v[i].note == note) continue;
+            if (E.v[i].kill == 1 && E.v[i].plow) E.v[i].kill = 2;
+            else if (E.v[i].low && !E.v[i].kill) { E.v[i].kill = 3; E.v[i].held = 0; }
+        }
     for (i = 0; i < G_NV; i++) {        /* the same note struck again: the old one fades (a damper), the new one on its own voice */
-        if (E.v[i].on && E.v[i].kill == 1 && E.v[i].pnote == note) { E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
+        if (E.v[i].on && E.v[i].kill == 1 && E.v[i].pnote == note) { E.v[i].plow = bass; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
         if (E.v[i].on && !E.v[i].kill && E.v[i].note == note) { E.v[i].kill = I.lift > 0.5f ? 3 : 2; E.v[i].held = 0; }
     }
     for (i = 0; i < G_NV; i++)
-        if (!E.v[i].on) { E.v[i].aenv = 0.0f; E.v[i].ng = 0; voice_strike(&E.v[i], note, m, vel); return; }
+        if (!E.v[i].on) { E.v[i].aenv = 0.0f; E.v[i].ng = 0; voice_strike(&E.v[i], note, m, vel); E.v[i].low = bass; return; }
     for (i = 0; i < G_NV; i++)          /* none free: one already fading takes it */
-        if (E.v[i].kill >= 2) { E.v[i].kill = 1; E.v[i].pnote = (uint16_t)note; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
+        if (E.v[i].kill >= 2) { E.v[i].kill = 1; E.v[i].plow = bass; E.v[i].pnote = (uint16_t)note; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
     /* none free: the quietest gives way (a key still down counts double), never the bass under it all */
     for (i = 0; i < G_NV; i++) if (!E.v[i].kill && (low < 0 || E.v[i].m < E.v[low].m)) low = i;
     for (i = 0; i < G_NV; i++) {
@@ -813,6 +824,7 @@ static void note_on(int note, float m, float vel)
         for (i = 0; i < G_NV; i++) if (E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
     }
     voice_take(&E.v[best], note, m, vel);
+    E.v[best].plow = bass;
 }
 
 /* per chunk: a voice fading out for another note; silent, its grains go and the note begins */
@@ -830,6 +842,7 @@ static void voice_tick(voice_t *v)
     if (v->kill >= 2) { v->on = 0; v->kill = 0; v->dry_on = 0; return; }
     voice_strike(v, v->pnote, v->pm, v->pvel);
     v->held = v->pheld;
+    v->low = v->plow;
 }
 
 static void note_off(int id)
@@ -1119,6 +1132,9 @@ static void run_commands(void)
             for (i = 0; i < X_NG; i++) X.g[i].on = 0;
             for (i = 0; i < X_NQ; i++) X.q[i].on = 0;
             X.hn = 0; X.npc = 0; X.glow = 0.0f;
+            E.txf = 0.0f; E.dl_lpl = E.dl_lpr = E.tlpl = E.tlpr = E.rv_hpl = E.rv_hpr = E.lowz[0] = E.lowz[1] = 0.0f;
+            zero(E.rv_lp, sizeof E.rv_lp); zero(I.rs_lp, sizeof I.rs_lp); zero(I.bz, sizeof I.bz);
+            for (i = 0; i < 4; i++) E.dr_y1[i] = E.dr_y2[i] = 0.0f;
             zero(dl_buf, sizeof dl_buf);
             break;
         }
@@ -1374,8 +1390,8 @@ void g_render(float *lr, uint32_t n, float gain)
     uint32_t c0, s;
     int i;
     const float (*tab)[gpsinc::TAPS] = gpsinc::table();
+    E.p = pbuf[pcur];                   /* (first: a note struck now plays with the knobs as they are now) */
     run_commands();
-    E.p = pbuf[pcur];
     if (E.glimit < G_NG && ++E.gcalm >= 344u) { E.glimit++; E.gcalm = 0; }   /* two calm seconds: one more */
     for (c0 = 0; c0 < n; c0 += CHUNK) {
         const gparams_t *p = &E.p;
@@ -1384,6 +1400,8 @@ void g_render(float *lr, uint32_t n, float gain)
         float felt_atk, rsc, t60, lpan = 0.0f, send_d, fb_d, wet, rv_dd[RV_NL], ul, uk, hmr, wood, metal, glass;
         uint8_t live[G_NG];
         float vbl[CHUNK], vbr[CHUNK];   /* the dry piano of this chunk */
+        float lbl[CHUNK], lbr[CHUNK];   /* the dry bass (LOW SPLIT) */
+        int anyl = 0;
         int ng_live = 0, j;
         float act = 0.0f, txg, pumpg = 1.0f;
         int tick = 0, mem_rec = !E.mem_frozen;
@@ -1518,7 +1536,7 @@ void g_render(float *lr, uint32_t n, float gain)
                 v->urate = v->rate * fm_exp2f((key_rnd(v->note, 13u) < 0.0f ? -beat : beat) * (1.0f / 1200.0f));
                 v->gf = 440.0f * fm_exp2f((v->m - 69.0f) * (1.0f / 12.0f)) / SR * pmul * kd;
             }
-            if (grg > 0.0f && v->genv > 0.002f && !v->kill) {
+            if (grg > 0.0f && v->genv > 0.002f && !v->kill && v->low != LOW_DRY) {
                 if (tick) {                 /* PULSE: a burst of grains on the beat */
                     int b, nb = 2 + (int)(p->dens * 5.0f);
                     for (b = 0; b < nb; b++) spawn(i, lfo, size_s, gnorm);
@@ -1535,7 +1553,7 @@ void g_render(float *lr, uint32_t n, float gain)
             }
             /* done: let go, the piano silent, no grain left and none to come. A held voice stays (silent, it
              * may be), so its grains come back when DENSITY or MIX are turned up again */
-            if (!v->held && !v->kill && !v->dry_on && v->ng == 0 && (v->genv <= 0.002f || grg <= 0.0f)) v->on = 0;
+            if (!v->held && !v->kill && !v->dry_on && v->ng == 0 && (v->genv <= 0.002f || grg <= 0.0f || v->low == LOW_DRY)) v->on = 0;
             if (v->on) act += v->amp * fm_maxf(v->genv * grg, v->denv * v->dgt * dryg) * v->aenv;
         }
         E.act += (fm_minf(1.0f, act * 0.6f) - E.act) * (act * 0.6f > E.act ? 0.02f : 0.004f);
@@ -1566,6 +1584,10 @@ void g_render(float *lr, uint32_t n, float gain)
             txg = p->tex != TEX_OFF && p->tex < NTEX ?
                   p->tlev * fm_sqrtf(p->tlev) * 0.6f * TG[p->tex] * (1.0f - p->treact + p->treact * E.act) : 0.0f;
         }
+        /* the texture comes with the playing and goes after it (3 s): no rain without an end */
+        if (act > 0.03f || S.play) E.txf = fm_minf(1.0f, E.txf + (float)cn / (0.25f * SR));
+        else E.txf = fm_maxf(0.0f, E.txf - (float)cn / (3.0f * SR));
+        txg *= E.txf * E.txf;
         if (txg > 0.0f) texture_chunk(p, cn);
         send_d = p->delay * 0.8f;
         ul = 0.6f * p->tune; uk = 1.0f / (1.0f + 0.5f * ul);
@@ -1576,15 +1598,16 @@ void g_render(float *lr, uint32_t n, float gain)
         fb_d = 0.2f + 0.55f * p->delay;
         wet = p->rmix;
         /* ---- the dry piano, a voice at a time */
-        for (s = 0; s < cn; s++) vbl[s] = vbr[s] = 0.0f;
+        for (s = 0; s < cn; s++) vbl[s] = vbr[s] = lbl[s] = lbr[s] = 0.0f;
         for (i = 0; i < G_NV; i++) {
             voice_t *v = &E.v[i];
-            float gv, gs, rk;
+            float gv, gs, rk, *bl_ = vbl, *br_ = vbr;
             if (!v->on || !v->dry_on) continue;
             v->dg += (v->dgt - v->dg) * 0.0159f;   /* (gliding there: a step would tick) */
             v->kfs = v->kf;
             gs = v->gvp;
-            gv = v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * v->klev * dryg;   /* (the image is the recording's) */
+            gv = v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * v->klev * (v->low == LOW_DRY ? 1.0f : dryg) * (v->low ? p->lowg : 1.0f);
+            if (v->low == LOW_DRY) { bl_ = lbl; br_ = lbr; anyl = 1; }   /* (the image is the recording's) */
             v->gvp = gv;
             gv = (gv - gs) / (float)cn;     /* a line from chunk to chunk: no steps */
             rk = v->dmp > 0.002f ? 1.0f - fm_expf(-6.2831853f * exp_range(v->dmp, 16000.0f, 900.0f) / SR) : 1.0f;
@@ -1642,8 +1665,8 @@ void g_render(float *lr, uint32_t n, float gain)
                     }
                     v->rlp += rk * (ol - v->rlp); v->rlpr += rk * (orr - v->rlpr);   /* the damper's felt */
                     gs += gv;
-                    vbl[s] += v->rlp * gs * pl;
-                    vbr[s] += v->rlpr * gs * pr;
+                    bl_[s] += v->rlp * gs * pl;
+                    br_[s] += v->rlpr * gs * pr;
                 }
             }
         }
@@ -1772,6 +1795,10 @@ void g_render(float *lr, uint32_t n, float gain)
                 E.rv_hpr += 0.004f * (orr - E.rv_hpr); orr -= E.rv_hpr;
                 L = L * (1.0f - 0.45f * wet) + ol * wet * 1.6f;
                 R = R * (1.0f - 0.45f * wet) + orr * wet * 1.6f;
+            }
+            if (anyl || fm_fabsf(E.lowz[0]) + fm_fabsf(E.lowz[1]) > 1e-6f) {   /* LOW SPLIT, dry: past the delay and the room */
+                E.lowz[0] += E.ta * (lbl[s] - E.lowz[0]); E.lowz[1] += E.ta * (lbr[s] - E.lowz[1]);
+                L += E.lowz[0]; R += E.lowz[1];
             }
             /* out: a soft limit, then MASTER */
             if (S.ck_env > 0.001f) {    /* the click, dry, beside everything */

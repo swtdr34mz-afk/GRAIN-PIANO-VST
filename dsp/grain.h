@@ -20,6 +20,7 @@ enum { PRESS_OFF, PRESS_DENSITY, PRESS_POSITION, PRESS_VIBRATO, PRESS_SWELL, NPR
 enum { PULSE_OFF, PULSE_4, PULSE_8, PULSE_8T, PULSE_16, PULSE_32, NPULSE };
 enum { TEX_OFF, TEX_RAIN, TEX_VINYL, TEX_TAPE, TEX_WIND, TEX_SEA, TEX_ROOM, NTEX };
 
+enum { LOW_OFF, LOW_BASS, LOW_DRY, NLOW };
 enum { XF_PRISM, XF_LIQUID, XF_GHOSTS, XF_MIRROR, XF_AFTERGLOW, NXF };
 typedef struct {                        /* every value 0..1, but ltarget (LFO_*) */
     float tone, dyn, mix;               /* SEL: brightness, velocity response, piano (0) .. grains (1) */
@@ -43,6 +44,10 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
     float tune, body, strings, hammer, reson, chr;
     /* (plugin) the grains that listen (XF_*), each 0..1, beside the piano, never instead of it */
     float xf[5];
+    /* (plugin) LOW SPLIT: keys below lowpt play one bass note at a time (LOW_BASS), and beside the grains, the delay and
+     * the room (LOW_DRY); lowg: its gain */
+    uint8_t low, lowpt;
+    float lowg;
 } gparams_t;
 
 void g_init(void);
