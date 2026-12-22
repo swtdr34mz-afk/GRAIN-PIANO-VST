@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 2.0
 - Fixed: the plugin could go silent, or lose notes, after a lot of playing with MELT, FLOW, INFINITE or GLOW up, and stay so until it was loaded again. Voices with only grains left never became free
 - With MIX all the way up the piano stays audible underneath: a key always answers. MELT and FLOW together no longer delay the note by seconds
 
