@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.8
 - No more crackle when you turn INFINITE or ROOM while playing: the old and the new room fade into each other, without bending the pitch
 - Every knob glides now: over 2,000 test runs with 5 and 20 notes, every knob turned and thrown on every preset, without a single click
 - MEMORY FREEZE, PANIC, SWELL and changing the SCALE while notes ring: no more clicks either
