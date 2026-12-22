@@ -1,6 +1,14 @@
 # Changes
 
 ## Unreleased
+- 64 voices instead of 32: with the sustain pedal down notes no longer disappear. If all 64 are in use, the quietest note fades out first, and the lowest note always stays
+- A new sound engine: every string is read with a 16-point sinc filter instead of straight lines, so the highs are clearer and free of mirror tones
+- The grains are stereo now, up to 128 at once, and MEMORY keeps what you played in full quality
+- A new room: first echoes off the walls, then a much denser and smoother tail
+- Real dampers: bass strings take longer to stop, the highs go first, and the top strings ring free as on a real grand
+- Half pedal, and a pedal pressed just after the key still catches the note
+- No two strikes sound exactly the same, and a note struck again under the pedal rings into the new one
+- Loud chords stay clean: a limiter that looks ahead replaces the saturation at the output
 
 ## 1.4
 - New preset macros: grains that listen to what you play, beside the piano, always on the chord you hold. PRISM (a note opens into its overtones), LIQUID (the last chord slides into the new one, softly, under the piano), GHOSTS (your tune returns at half speed, as from the next room, retuned to the chord you hold now), MIRROR (every note answered by its reflection), AFTERGLOW (the chord rises out of the silence when you stop). They replace BLOOM, SHIMMER and the others

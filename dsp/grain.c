@@ -18,11 +18,13 @@
 #define CK_MAX 131072u                  /* the 120 samples (614 s at 44,100 Hz) take about 105,700 */
 #define MS_MAX 2048u                    /* blocks in one sample at most (the longest: 7.5 s, 1,292) */
 #define SMP_MAX 192
-#define RV_MAXL 4600u                   /* the reverb's lines at their longest (room size 1) */
+#define RV_MAXL 8192u                   /* the reverb's lines (a power of two) */
+#define RV_NL 8                         /* (plugin) eight lines; before them four diffusers per side and the first echoes */
+#define RV_PRE 8192u
 #define DL_N 18000u                     /* the ping-pong delay, per side: 0.41 s (MEMORY took the rest) */
 #define DL_L 12000u                     /* its left time (0.27 s) and right (0.4 s) */
 #define DL_R 17640u
-#define MEM_N 48000u                    /* MEMORY: the last 2.2 s played, at 22,050 Hz, 8 bits (mu-law) */
+#define MEM_N 96000u                    /* MEMORY: the last 2.2 s played, stereo, as it was (the FM-1: 22 kHz, 8 bits) */
 #define G_NM 6                          /* MEMORY's grains at once */
 
 static void zero(void *d, uint32_t n) { uint8_t *p = (uint8_t *)d; while (n--) *p++ = 0; }
@@ -36,45 +38,13 @@ static void copy(void *d, const void *s, uint32_t n)
 /* ------------------------------------------------------------------ big buffers (the pool on the device) --- */
 static uint16_t ck_gain[CK_MAX] PLAT_POOL;   /* a grain's lift there, Q8 (256 = as it is) */
 static uint8_t smp_env[CK_MAX];         /* each block's loudness, 0..255 of the note's loudest (the screen's outline) */
-static float rv_line[4][RV_MAXL] PLAT_POOL;
-static int16_t dl_buf[2][DL_N] PLAT_POOL;
-#define RB_N 4096u                      /* a backwards grain's buffer: 186 ms of the sample */
-static int16_t rbuf[G_NREV][RB_N] PLAT_POOL;
-static int8_t mem_buf[MEM_N] PLAT_POOL;
-/* -1..1 into 8 bits: mu-law (mu 255), rounded: about 37 dB clean from loud down to -30 dB (the square-law before:
- * 27 dB at -20 dB, a hiss and crunch on the cloud's quiet grains) */
-static float mem_tab[256];              /* the decoder: code + 128 -> the sample */
-static uint8_t mem_sq[128];             /* a code's loudness as the square-law's code was (the blocks' loudness) */
-static int8_t mem_enc(float x)
-{
-    float a = fm_clampf(fm_fabsf(x), 0.0f, 1.0f);
-    int32_t q = (int32_t)(fm_log2f(1.0f + 255.0f * a) * (127.0f / 8.0f) + 0.5f);
-    if (q > 127) q = 127;
-    return (int8_t)(x < 0.0f ? -q : q);
-}
-#define mem_dec(q) mem_tab[(uint8_t)((int32_t)(q) + 128)]
-static void mem_tab_init(void)
-{
-    int32_t i;
-    for (i = -128; i < 128; i++) {
-        int32_t q = i < -127 ? -127 : i;
-        float a = (fm_exp2f((float)(q < 0 ? -q : q) * (8.0f / 127.0f)) - 1.0f) * (1.0f / 255.0f);
-        mem_tab[i + 128] = q < 0 ? -a : a;
-        if (i >= 0) mem_sq[i] = (uint8_t)(fm_sqrtf(a) * 127.0f);
-    }
-}
-/* down to 22,050 Hz: a half-band of 15 taps first (stop band -32 dB), so the highs do not fold into the memory */
-static float mem_h[16];
-static uint32_t mem_hw;
-static inline float mem_half_band(void)
-{
-    uint32_t w = mem_hw;
-    return 0.5f * mem_h[(w - 8u) & 15u] + 0.313926f * (mem_h[(w - 7u) & 15u] + mem_h[(w - 9u) & 15u])
-           - 0.093404f * (mem_h[(w - 5u) & 15u] + mem_h[(w - 11u) & 15u])
-           + 0.044110f * (mem_h[(w - 3u) & 15u] + mem_h[(w - 13u) & 15u])
-           - 0.026488f * (mem_h[(w - 1u) & 15u] + mem_h[(w - 15u) & 15u]);
-}
-#define MEM_BLK 256u                    /* MEMORY's loudness, a block of 256 samples each: where its grains may start */
+static float rv_line[RV_NL][RV_MAXL] PLAT_POOL;
+static float rv_pre[2][RV_PRE] PLAT_POOL;
+static float rv_ap[2][4][1024] PLAT_POOL;
+static float dl_buf[2][DL_N] PLAT_POOL;
+#define RB_N 16384u                     /* a backwards grain: at most so many frames */
+static float mem_buf[2][MEM_N] PLAT_POOL;
+#define MEM_BLK 512u                    /* MEMORY's loudness, a block of 512 samples each: where its grains may start */
 static uint8_t mem_loud[MEM_N / MEM_BLK + 1u];
 
 /* ------------------------------------------------------------------ the samples --- */
@@ -103,6 +73,25 @@ static inline void dec_next2(dec_t *s, float *l, float *r)
     *l = (float)s->d[2u * s->pos];
     *r = (float)s->d[2u * s->pos + 1u];
     if (++s->pos >= s->len) s->pos = s->loop;
+}
+
+/* (plugin) between the frames: i0 the one at or before the place, fr past it; past the end it goes on from the loop */
+static inline void smp_at(const float (*tab)[gpsinc::TAPS], const dec_t *s, uint32_t i0, float fr, float *l, float *r)
+{
+    int16_t t[2 * gpsinc::TAPS];
+    int k;
+    while (i0 >= s->len) i0 -= s->len - s->loop;
+    if (i0 >= (uint32_t)gpsinc::BEFORE && i0 + (uint32_t)(gpsinc::TAPS - gpsinc::BEFORE) <= s->len) {
+        gpsinc::read(tab, s->d + 2u * (i0 - (uint32_t)gpsinc::BEFORE), fr, l, r);
+        return;
+    }
+    for (k = 0; k < gpsinc::TAPS; k++) {
+        int32_t q = (int32_t)i0 + k - gpsinc::BEFORE;
+        if (q >= (int32_t)s->len) q = (int32_t)s->loop + (q - (int32_t)s->len) % (int32_t)(s->len - s->loop);
+        t[2 * k] = q < 0 ? 0 : s->d[2 * q];
+        t[2 * k + 1] = q < 0 ? 0 : s->d[2 * q + 1];
+    }
+    gpsinc::read(tab, t, fr, l, r);
 }
 
 static void dec_start(dec_t *s, int e)
@@ -241,7 +230,8 @@ void g_seq(int op) { push(CMD_SEQ, op, 0.0f, 0.0f); }
 void g_seq_cfg(int bars, int quant, int click) { push(CMD_SEQCFG, bars, (float)quant, (float)click); }
 void g_seq_knob(int k, int v) { push(CMD_KNOB, k, 0.0f, (float)v); }
 void g_panic(void) { push(CMD_PANIC, 0, 0.0f, 0.0f); }
-void g_pedal(int down) { push(CMD_PEDAL, down != 0, 0.0f, 0.0f); }
+void g_pedal(int down) { push(CMD_PEDAL, down != 0, down ? 1.0f : 0.0f, 0.0f); }
+void g_pedal_pos(float x) { push(CMD_PEDAL, x >= 0.5f, fm_clampf((x - 0.15f) * (1.0f / 0.7f), 0.0f, 1.0f), 0.0f); }
 void g_params(const gparams_t *p)       /* into the buffer the render does not read, then swapped */
 {
     uint32_t nx = pcur ^ 1u;
@@ -254,14 +244,15 @@ void g_params(const gparams_t *p)       /* into the buffer the render does not r
 typedef struct {
     uint8_t on, held, e, dry_on, ng;
     uint8_t kill, pheld;                /* 1: taken for another note: it fades out first (no click), then pnote;
-                                         * 2: let go for good (struck again elsewhere, or stolen): it fades out, then off */
+                                         * 2: let go for good (struck again elsewhere): it fades out, then off; 3: slowly */
     float kfs;                          /* kf, smoothed per sample (no steps) */
     uint16_t note, pnote;               /* the note's id, the next one's */
     float m, pm, pvel, kf;              /* the pitch (MIDI, fractions too), the next note's pitch and velocity; the fade */
     float press, ptarget, sw;           /* the key's pressure (gliding to ptarget), SWELL's gain from it this chunk */
     float vel, amp, pan, rate;          /* rate: the step through its sample for its pitch (per chunk, with the wobble) */
     dec_t dry;
-    float d0, d1, r0, r1, dfrac, dg, dgt;   /* the dry voice: two frames (left d, right r), where between, its fade */
+    float dfrac, dg, dgt;               /* the dry voice: where between two frames, its fade at the loop */
+    float gvp, rlp, rlpr, dmp;          /* its gain at the last chunk's end; the damper: felt on the string, dulling it */
     float denv, aenv, genv;             /* the damper (1 until released), the attack, the grains' envelope */
     float vlp, vlpr, va;                /* the velocity's brightness on the dry voice: its low-pass and coefficient */
     /* (plugin) INSTRUMENT: the layer above and its share; the unison string (TUNING); the key's own detune (cents) and
@@ -269,9 +260,8 @@ typedef struct {
     uint8_t ea_, eb;
     float lx;
     dec_t dryb;
-    float b0, b1, c0, c1;
     dec_t dryu;
-    float u0, u1, ufrac, urate, ulp;
+    float ufrac, urate;
     float kdet, klev;
     float gph1, gph2, genv2, gf;        /* glass: the partials' phases, their envelope, the note's frequency / SR */
     float hk, hkn, hhp, hhpr, mph, menv, knk;
@@ -282,10 +272,10 @@ typedef struct {
 
 typedef struct {
     uint8_t on, v;
-    dec_t d;
-    uint8_t rev, rb;                    /* played backwards, out of buffer rb (decoded into it at its birth) */
-    float rpos;                         /* where in that buffer */
-    float s0, s1, frac, rmul, step, ph, inc, amp, pl, pr, gl, gr;   /* gl, gr: its gain this chunk, each side */
+    dec_t d;                            /* d.pos: the frame at or before its place (it runs down when rev) */
+    uint8_t rev, rb;                    /* played backwards (rb: its place among the G_NREV) */
+    float frac, rmul, step, ph, inc, amp, pl, pr, gl, gr;   /* gl, gr: its gain now, each side (gliding to gtl, gtr) */
+    float gtl, gtr;
 } grain_t;
 
 static struct {
@@ -298,7 +288,7 @@ static struct {
     float level;
     uint32_t dl_w, rv_w;
     float dl_lpl, dl_lpr;
-    float rv_d[4], rv_g[4], rv_lp[4], rv_mph;
+    float rv_d[RV_NL], rv_g[RV_NL], rv_lp[RV_NL], rv_mph;
     float rv_hpl, rv_hpr;
     float gain_s;
     uint32_t glimit, gcalm;             /* grains allowed now (g_shed lowers it, a calm second raises it again) */
@@ -314,11 +304,15 @@ static struct {
     uint32_t pul_n;
     /* MEMORY */
     uint32_t mem_w, mem_fill;           /* where it writes, how much it holds */
-    float mem_acc, mem_g, mem_gt, mem_pos, mem_next;
-    uint8_t mem_odd, mem_frozen, mem_on;
+    float mem_g, mem_gt, mem_pos, mem_next;
+    uint8_t mem_frozen, mem_on;
     struct { uint8_t on; float pos, step, ph, inc, pl, pr, gl, gr; } mg[G_NM];
 } E;
-static const float RV_BASE[4] = {1559.0f, 1907.0f, 2341.0f, 2789.0f};
+static const float RV_BASE[RV_NL] = {1123.0f, 1381.0f, 1607.0f, 1949.0f, 2269.0f, 2617.0f, 3001.0f, 3433.0f};
+static const uint16_t RV_AP[2][4] = {{142u, 107u, 379u, 277u}, {151u, 113u, 397u, 263u}};
+/* the first echoes off the walls: where (samples at size 1), how loud, each side */
+static const float RV_ET[2][6] = {{331.0f, 743.0f, 1129.0f, 1693.0f, 2389.0f, 3067.0f}, {421.0f, 673.0f, 1277.0f, 1811.0f, 2213.0f, 3253.0f}};
+static const float RV_EG[6] = {0.62f, -0.50f, 0.44f, 0.36f, -0.29f, 0.23f};
 
 /* for the screen */
 static volatile uint8_t disp_pos[G_NG], disp_lvl[G_NG], disp_v[G_NG], disp_n;
@@ -341,6 +335,8 @@ static inline float exp_range(float x, float lo, float hi) { return lo * fm_powf
 static float rs_buf[RS_N][RS_LEN];
 static struct {
     int sus;                            /* the sustain pedal */
+    float lift;                         /* how far it lifts the dampers, 0..1 (half pedal) */
+    uint32_t hrng;                      /* no two strikes the same: its own chance */
     float rs_d[RS_N], rs_fb[RS_N], rs_lp[RS_N], rs_p[RS_N];
     uint32_t rs_w;
     struct { uint8_t on; dec_t d; float g, pan; } nz[NZ_N];   /* the dampers' and the pedal's sounds */
@@ -390,7 +386,7 @@ static inline float bq(const float *c, float *z, float x)   /* (transposed direc
 static void instrument_chunk(const gparams_t *p)
 {
     int k, i, s = 0, per = 0;
-    float open_all = fm_maxf((float)I.sus, p->pedal * p->pedal), t60 = 2.5f + 4.5f * p->reson;
+    float open_all = fm_maxf(I.lift, p->pedal * p->pedal), t60 = 2.5f + 4.5f * p->reson;
     for (k = 0; k < RS_N; k++) {
         float m;
         if (p->sn && p->sper >= 1.0f) {
@@ -466,15 +462,16 @@ void g_init(void)
 {
     gparams_t d;
     zero(&E, sizeof E);
-    zero(mem_h, sizeof mem_h);
-    mem_hw = 0;
-    mem_tab_init();
+    zero(rv_pre, sizeof rv_pre);
+    zero(rv_ap, sizeof rv_ap);
+    zero(mem_buf, sizeof mem_buf);
     zero(rv_line, sizeof rv_line);
     zero(dl_buf, sizeof dl_buf);
     zero(rs_buf, sizeof rs_buf);
     zero(&I, sizeof I);
     I.bk = -1.0f;
     I.lev_g = 1.0f;
+    I.hrng = 0x1234567u;
     zero(&X, sizeof X);
     X.gain = 1.0f; X.mid = 60.0f;
     zero(&d, sizeof d);
@@ -507,7 +504,7 @@ void g_shed(void)
 #define X_NG 72
 #define X_NQ 96
 #define X_NH 32
-typedef struct { uint8_t on; dec_t d; float l0, r0, l1, r1, fr, st0, st1, ph, inc, pk, amp, pl, pr, lc, zl, zr; } xgrain_t;
+typedef struct { uint8_t on; dec_t d; float fr, st0, st1, ph, inc, pk, amp, pl, pr, lc, zl, zr; } xgrain_t;
 typedef struct { uint8_t on, fit, hard; float t, m0, m1, dur, pk, amp, pan, lp; } xev_t;   /* hard: with the hammer; lp: a low-pass (Hz) */
 static struct {
     xgrain_t g[X_NG];
@@ -597,8 +594,6 @@ static void x_fire(const xev_t *q)
     span = (uint32_t)(q->dur * SR * fm_maxf(g->st0, g->st1)) + 8u;
     if (ip + span >= smp_e[e].len) ip = smp_e[e].len > span + 1u ? smp_e[e].len - span - 1u : 0u;
     dec_seek(&g->d, e, ip);
-    dec_next2(&g->d, &g->l0, &g->r0);
-    dec_next2(&g->d, &g->l1, &g->r1);
     g->lc = q->lp >= 16000.0f ? 1.0f : 1.0f - fm_expf(-6.2831853f * q->lp / SR);
     g->zl = g->zr = 0.0f;
     g->fr = 0.0f; g->ph = 0.0f; g->pk = q->pk;
@@ -704,24 +699,25 @@ glow:
     x_chord(-1.0f);
 }
 
-static inline void x_render(float *L, float *R)
+static inline void x_render(const float (*tab)[gpsinc::TAPS], float *L, float *R)
 {
     float l = 0.0f, r = 0.0f, a;
     int i;
     for (i = 0; i < X_NG; i++) {
         xgrain_t *g = &X.g[i];
-        float s, w;
+        float s, w, ol, orr;
         if (!g->on) continue;
         g->ph += g->inc;
         if (g->ph >= 1.0f) { g->on = 0; continue; }
         s = fm_clampf((g->ph - 0.12f) * (1.0f / 0.30f), 0.0f, 1.0f);   /* (the slide, over the grain's first half) */
         s = s * s * (3.0f - 2.0f * s);
         g->fr += g->st0 + (g->st1 - g->st0) * s;
-        while (g->fr >= 1.0f) { g->l0 = g->l1; g->r0 = g->r1; dec_next2(&g->d, &g->l1, &g->r1); g->fr -= 1.0f; }
+        while (g->fr >= 1.0f) { g->fr -= 1.0f; if (++g->d.pos >= g->d.len) g->d.pos = g->d.loop; }
+        smp_at(tab, &g->d, g->d.pos, g->fr, &ol, &orr);
         w = g->ph < g->pk ? g->ph / g->pk : (1.0f - g->ph) / (1.0f - g->pk);
         w = w * w * (3.0f - 2.0f * w) * g->amp;
-        g->zl += g->lc * (g->l0 + (g->l1 - g->l0) * g->fr - g->zl);
-        g->zr += g->lc * (g->r0 + (g->r1 - g->r0) * g->fr - g->zr);
+        g->zl += g->lc * (ol - g->zl);
+        g->zr += g->lc * (orr - g->zr);
         l += g->zl * w * g->pl;
         r += g->zr * w * g->pr;
     }
@@ -732,6 +728,8 @@ static inline void x_render(float *L, float *R)
     *R += r * X.gain;
 }
 
+static float hrnd(void) { I.hrng = I.hrng * 1664525u + 1013904223u; return (float)(I.hrng >> 8) * (2.0f / 16777216.0f) - 1.0f; }
+
 static void voice_strike(voice_t *v, int note, float m, float vel)
 {
     const gparams_t *p = &E.p;
@@ -740,7 +738,8 @@ static void voice_strike(voice_t *v, int note, float m, float vel)
     {                                   /* two layers, blended by the velocity */
         float lf = smp_layerf(vel, p->dyn);
         int la = (int)lf, ea = smp_nearest(m, la), eb = smp_nearest(m, la + 1 < smp_nl ? la + 1 : la);
-        v->lx = lf - (float)la;
+        /* (a short blend: two recordings' waves half and half thin each other out) */
+        v->lx = fm_clampf((lf - (float)la - 0.5f) * 2.6f + 0.5f, 0.0f, 1.0f);
         v->eb = (uint8_t)eb;
         v->e = (uint8_t)(v->lx > 0.5f ? eb : ea);
         v->ea_ = (uint8_t)ea;
@@ -750,22 +749,21 @@ static void voice_strike(voice_t *v, int note, float m, float vel)
     bright = 1.0f - p->dyn * (1.0f - vel);
     {   /* INSTRUMENT: STRINGS (bronze darker), CHARACTER (each key a little brighter or darker, louder or softer) */
         float s = p->strings, bronze = s < 0.5f ? 2.0f * s : 2.0f - 2.0f * s;
-        float fcv = exp_range(bright, 1800.0f, 20000.0f) * (1.0f - 0.55f * bronze) * fm_exp2f(p->chr * 0.9f * key_rnd(note, 3u));
+        float fcv = exp_range(bright, 1800.0f, 20000.0f) * fm_exp2f(0.10f * hrnd()) * (1.0f - 0.55f * bronze) * fm_exp2f(p->chr * 0.9f * key_rnd(note, 3u));
         v->va = 1.0f - fm_expf(-6.2831853f * fm_clampf(fcv, 300.0f, 20000.0f) / SR);
-        v->klev = fm_db2lin(p->chr * 2.5f * key_rnd(note, 5u));
-        v->kdet = p->tune * p->tune * 16.0f * key_rnd(note, 7u) + p->chr * 3.5f * key_rnd(note, 11u);
+        v->klev = fm_db2lin(p->chr * 2.5f * key_rnd(note, 5u) + 0.5f * hrnd());   /* (no two strikes the same) */
+        v->kdet = p->tune * p->tune * 16.0f * key_rnd(note, 7u) + p->chr * 3.5f * key_rnd(note, 11u) + 0.5f * hrnd();
         v->gf = 440.0f * fm_exp2f((m - 69.0f) * (1.0f / 12.0f)) / SR;
         v->gph1 = v->gph2 = v->mph = 0.0f;
         v->genv2 = 1.0f; v->hk = 1.0f; v->hkn = 1.0f; v->menv = 1.0f; v->hhp = v->hhpr = 0.0f;
     }
     v->pan = fm_clampf((m - 66.0f) * (1.0f / 40.0f), -0.6f, 0.6f);
     dec_start(&v->dry, v->ea_);
-    v->d0 = v->r0 = 0.0f; dec_next2(&v->dry, &v->d1, &v->r1);
     dec_start(&v->dryb, v->eb);
-    v->b0 = v->c0 = 0.0f; dec_next2(&v->dryb, &v->b1, &v->c1);
     dec_start(&v->dryu, v->ea_);
     v->dryu.pos = 37u;                  /* (the unison string a hair later: no comb on the attack) */
-    v->u0 = 0.0f; v->u1 = (float)dec_next(&v->dryu); v->ufrac = 0.0f; v->ulp = 0.0f;
+    v->ufrac = 0.0f;
+    v->gvp = 0.0f; v->rlp = v->rlpr = 0.0f; v->dmp = 0.0f; v->vlp = v->vlpr = 0.0f;
     v->dfrac = 0.0f; v->dg = v->dgt = 1.0f; v->dry_on = 1;
     v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kfs = 1.0f; v->kill = 0;
     v->press = v->ptarget = 0.0f; v->sw = 1.0f;
@@ -779,26 +777,41 @@ static void voice_take(voice_t *v, int note, float m, float vel)
     v->kill = 1; v->pnote = (uint16_t)note; v->pm = m; v->pvel = vel; v->pheld = 1;
 }
 
+/* how loud a voice's piano and grains are now, about */
+static float voice_loud(const voice_t *v)
+{
+    uint32_t at = v->dry.pos < v->dry.len ? v->dry.pos : v->dry.len - 1u;
+    float dry = v->dry_on ? v->denv * v->dgt * (float)smp_env[ck_off[v->ea_] + (at >> CK_SH)] * (1.0f / 255.0f) : 0.0f;
+    float gr = v->ng ? 0.35f * v->genv * E.p.mix : 0.0f;
+    return v->amp * fm_maxf(dry, gr);
+}
 static void note_on(int note, float m, float vel)
 {
-    int i, best = -1;
-    uint32_t oldest = 0xFFFFFFFFu;
+    int i, best = -1, low = -1;
+    float bl = 1e9f;
     if (!smp_n) return;
     x_note(m, vel);
     for (i = 0; i < G_NV; i++) {        /* the same note struck again: the old one fades (a damper), the new one on its own voice */
         if (E.v[i].on && E.v[i].kill == 1 && E.v[i].pnote == note) { E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
-        if (E.v[i].on && !E.v[i].kill && E.v[i].note == note) { E.v[i].kill = 2; E.v[i].held = 0; }
+        if (E.v[i].on && !E.v[i].kill && E.v[i].note == note) { E.v[i].kill = I.lift > 0.5f ? 3 : 2; E.v[i].held = 0; }
     }
     for (i = 0; i < G_NV; i++)
         if (!E.v[i].on) { E.v[i].aenv = 0.0f; E.v[i].ng = 0; voice_strike(&E.v[i], note, m, vel); return; }
     for (i = 0; i < G_NV; i++)          /* none free: one already fading takes it */
-        if (E.v[i].kill == 2) { E.v[i].kill = 1; E.v[i].pnote = (uint16_t)note; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
-    for (i = 0; i < G_NV; i++)          /* none free: the oldest released one, else the oldest */
-        if (!E.v[i].kill && !E.v[i].held && E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
-    if (best < 0)
-        for (i = 0; i < G_NV; i++)
-            if (!E.v[i].kill && E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
-    if (best < 0) best = 0;
+        if (E.v[i].kill >= 2) { E.v[i].kill = 1; E.v[i].pnote = (uint16_t)note; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
+    /* none free: the quietest gives way (a key still down counts double), never the bass under it all */
+    for (i = 0; i < G_NV; i++) if (!E.v[i].kill && (low < 0 || E.v[i].m < E.v[low].m)) low = i;
+    for (i = 0; i < G_NV; i++) {
+        float a;
+        if (E.v[i].kill || i == low) continue;
+        a = voice_loud(&E.v[i]) * (E.v[i].held ? 2.0f : 1.0f);
+        if (a < bl) { bl = a; best = i; }
+    }
+    if (best < 0) {                     /* (every voice already waits for a note: the oldest of them plays this one) */
+        uint32_t oldest = 0xFFFFFFFFu;
+        best = 0;
+        for (i = 0; i < G_NV; i++) if (E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
+    }
     voice_take(&E.v[best], note, m, vel);
 }
 
@@ -807,15 +820,15 @@ static void voice_tick(voice_t *v)
 {
     int i;
     if (!v->kill) return;
-    v->kf *= v->kill == 1 ? 0.72f : 0.9f;   /* ~3 ms (a note waits) or ~10 ms; smoothed per sample (kfs) */
+    /* ~3 ms (a note waits), ~10 ms, or (3: struck again with the pedal down: the hammer meets a ringing string) ~150 ms */
+    v->kf *= v->kill == 1 ? 0.72f : v->kill == 2 ? 0.9f : 0.97f;
     if (v->kf > 0.003f || v->kfs > 0.003f) return;
     for (i = 0; i < G_NG; i++)
         if (E.g[i].on && &E.v[E.g[i].v] == v) grain_off(&E.g[i]);
     v->ng = 0;
     v->aenv = 0.0f;
-    if (v->kill == 2) { v->on = 0; v->kill = 0; v->dry_on = 0; return; }
+    if (v->kill >= 2) { v->on = 0; v->kill = 0; v->dry_on = 0; return; }
     voice_strike(v, v->pnote, v->pm, v->pvel);
-    v->vlp = v->vlpr = 0.0f;
     v->held = v->pheld;
 }
 
@@ -1067,16 +1080,17 @@ static void run_commands(void)
             break;
         case CMD_TEMPO: E.ext_bpm = c.pitch; break;
         case CMD_PEDAL:
+            I.lift = fm_clampf(c.pitch, 0.0f, 1.0f);
             if ((int)c.note != I.sus) { I.sus = (int)c.note; noise(smp_kind(60.0f, c.note ? SK_PDOWN : SK_PUP), 0.55f, 60.0f); }
             break;
         case CMD_MEM:
-            if (c.note && E.mem_fill > 4410u) {   /* (at least 0.2 s played) */
+            if (c.note && E.mem_fill > 8820u) {   /* (at least 0.2 s played) */
                 uint32_t b, k, base = (E.mem_w + MEM_N - E.mem_fill) % MEM_N, top = 1u;
                 for (b = 0; b * MEM_BLK < E.mem_fill; b++) {   /* each block's loudness, the loudest = 255 */
                     uint32_t a = 0;
                     for (k = 0; k < MEM_BLK; k++) {
-                        int32_t x = mem_buf[(base + b * MEM_BLK + k) % MEM_N];
-                        a += mem_sq[x < 0 ? -x : x];
+                        uint32_t at = (base + b * MEM_BLK + k) % MEM_N;
+                        a += (uint32_t)(127.0f * fm_sqrtf(fm_minf(1.0f, 0.5f * fm_fabsf(mem_buf[0][at] + mem_buf[1][at]))));
                     }
                     a /= MEM_BLK;
                     mem_loud[b] = (uint8_t)(a > 255u ? 255u : a);
@@ -1091,12 +1105,15 @@ static void run_commands(void)
             for (i = 0; i < G_NV; i++) { E.v[i].held = 0; E.v[i].pheld = 0; }
             break;
         case CMD_PANIC:
+            I.sus = 0; I.lift = 0.0f;
             for (i = 0; i < G_NV; i++) { E.v[i].on = 0; E.v[i].ng = 0; }
             for (i = 0; i < G_NG; i++) E.g[i].on = 0;
             E.rb_busy = 0;
             E.mem_on = 0; E.mem_frozen = 0; E.mem_g = E.mem_gt = 0.0f;
             for (i = 0; i < G_NM; i++) E.mg[i].on = 0;
             zero(rv_line, sizeof rv_line);
+            zero(rv_pre, sizeof rv_pre);
+            zero(rv_ap, sizeof rv_ap);
             zero(rs_buf, sizeof rs_buf);
             for (i = 0; i < NZ_N; i++) I.nz[i].on = 0;
             for (i = 0; i < X_NG; i++) X.g[i].on = 0;
@@ -1157,6 +1174,7 @@ static void spawn(int vi, float lfo, float size_s, float gnorm)
     const gparams_t *p = &E.p;
     voice_t *v = &E.v[vi];
     const smp_ent_t *e = &smp_e[v->e];
+    int gs = v->e;
     grain_t *g = 0;
     float len = (float)e->len, loop = (float)e->loop, at, semis, pan, sp2 = p->spray * p->spray;
     uint32_t ip, busy = 0;
@@ -1174,9 +1192,6 @@ static void spawn(int vi, float lfo, float size_s, float gnorm)
     if (at < 0.0f) at = -at;
     while (at >= len) at -= (len - loop);   /* past the end: into the loop at the tail */
     ip = (uint32_t)at;
-    dec_seek(&g->d, v->e, ip);
-    g->s0 = (float)dec_next(&g->d);
-    g->s1 = (float)dec_next(&g->d);
     g->frac = 0.0f;
     semis = rnd() * sp2 * 0.6f;         /* scattered in pitch a little; past the middle, octaves and fifths now and then */
     if (p->spray > 0.55f && rndu() < (p->spray - 0.55f) * 1.4f) {
@@ -1189,19 +1204,27 @@ static void spawn(int vi, float lfo, float size_s, float gnorm)
         semis += snap_iv(v->m, (float)IV[p->halo][(E.rng >> 7) & 3u]);
     }
     g->rmul = fm_exp2f(semis * (1.0f / 12.0f));
+    if (fm_fabsf(semis) > 2.0f) {       /* (plugin) not this string sped up by an octave: a recording half the way up,
+                                         * so it stays a piano and keeps its glitter */
+        gs = smp_nearest(v->m + 0.5f * semis, smp_e[v->e].layer);
+        g->rmul = fm_exp2f((semis + (float)smp_e[v->e].root - (float)smp_e[gs].root) * (1.0f / 12.0f));
+        while (ip >= smp_e[gs].len) ip -= smp_e[gs].len - smp_e[gs].loop;
+    }
+    dec_seek(&g->d, gs, ip);
     g->ph = 0.0f;
     g->inc = 1.0f / (size_s * SR * (1.0f + 0.35f * p->spray * rnd()));
     g->rev = 0;
     if (p->rev > 0.0f && !E.rev_born && rndu() < p->rev) {   /* backwards: the stretch it plays, decoded into a buffer */
-        uint32_t b, k, span;
+        uint32_t b, span;
         float step = v->rate * g->rmul;
         for (b = 0; b < G_NREV && (E.rb_busy >> b & 1u); b++) {}
         if (b < G_NREV && step > 0.0f) {
             span = (uint32_t)(step / g->inc) + 3u;
             if (span > RB_N) { span = RB_N; g->inc = step / (float)(RB_N - 3u); }   /* (a shorter grain) */
-            dec_seek(&g->d, v->e, ip);
-            for (k = 0; k < span; k++) rbuf[b][k] = (int16_t)dec_next(&g->d);
-            g->rev = 1; g->rb = (uint8_t)b; g->rpos = (float)(span - 2u);
+            ip = ip + span < smp_e[gs].len ? ip + span : smp_e[gs].len - 1u;
+            if (ip < span) ip = span;
+            g->d.pos = ip;
+            g->rev = 1; g->rb = (uint8_t)b;
             E.rb_busy |= 1u << b;
             E.rev_born = 1;
         }
@@ -1209,7 +1232,8 @@ static void spawn(int vi, float lfo, float size_s, float gnorm)
     pan = fm_clampf(v->pan * 0.6f + rnd() * (0.2f + 0.7f * p->spray) * (0.3f + 1.4f * p->width), -1.0f, 1.0f);
     g->pl = fm_sqrtf(0.5f * (1.0f - pan));
     g->pr = fm_sqrtf(0.5f * (1.0f + pan));
-    g->amp = gnorm * (0.75f + 0.25f * rndu()) * (float)ck_gain[ck_off[v->e] + (ip >> CK_SH)] * (1.0f / 256.0f);
+    g->gl = g->gr = 0.0f;
+    g->amp = gnorm * (0.75f + 0.25f * rndu()) * (float)ck_gain[ck_off[gs] + (ip >> CK_SH)] * (1.0f / 256.0f);
     g->v = (uint8_t)vi;
     g->on = 1;
     v->ng++;
@@ -1229,17 +1253,14 @@ static inline float window(float ph)    /* 0 .. 1 .. 0, smooth at both ends */
     return x * x * (3.0f - 2.0f * x);
 }
 
-static inline float rd_line(const float *b, uint32_t n, uint32_t w, float d)   /* fractional read d behind w */
+static inline float rd_line(const float *b, uint32_t w, float d)   /* read d behind w, between the frames (a cubic: no dulling) */
 {
-    float rp = (float)w - d, fr;
-    int32_t i0, i1;
-    if (rp < 0.0f) rp += (float)n;
-    if (rp < 0.0f) rp = 0.0f;
-    i0 = (int32_t)rp;
-    fr = rp - (float)i0;
-    if (i0 >= (int32_t)n) i0 -= (int32_t)n;
-    i1 = i0 + 1; if (i1 >= (int32_t)n) i1 = 0;
-    return b[i0] + (b[i1] - b[i0]) * fr;
+    uint32_t i = (uint32_t)d;
+    float fr = d - (float)i;
+    float ym = b[(w - i + 1u) & (RV_MAXL - 1u)], y0 = b[(w - i) & (RV_MAXL - 1u)], y1 = b[(w - i - 1u) & (RV_MAXL - 1u)],
+          y2 = b[(w - i - 2u) & (RV_MAXL - 1u)];
+    float c1 = 0.5f * (y1 - ym), c2 = ym - 2.5f * y0 + 2.0f * y1 - 0.5f * y2, c3 = 0.5f * (y2 - ym) + 1.5f * (y0 - y1);
+    return ((c3 * fr + c2) * fr + c1) * fr + y0;
 }
 
 /* ------------------------------------------------------------------ the textures --- */
@@ -1338,20 +1359,31 @@ static void texture(const gparams_t *p, float *l, float *r)
     *l = ol; *r = orr;
 }
 
+/* straight up to 1, then rounded, never above 2: only a wild sum of everything ever gets there */
+static inline float out_soft(float x)
+{
+    float a = fm_fabsf(x);
+    if (a <= 1.0f) return x;
+    a = 1.0f + fm_tanhf(a - 1.0f);
+    return x < 0.0f ? -a : a;
+}
+
 /* ------------------------------------------------------------------ the render --- */
 void g_render(float *lr, uint32_t n, float gain)
 {
     uint32_t c0, s;
     int i;
+    const float (*tab)[gpsinc::TAPS] = gpsinc::table();
     run_commands();
     E.p = pbuf[pcur];
     if (E.glimit < G_NG && ++E.gcalm >= 344u) { E.glimit++; E.gcalm = 0; }   /* two calm seconds: one more */
     for (c0 = 0; c0 < n; c0 += CHUNK) {
         const gparams_t *p = &E.p;
         uint32_t cn = n - c0 < CHUNK ? n - c0 : CHUNK;
-        float lfo, pmul, wob, size_s, dens_hz, gnorm, interval, dryg, grg, fc, atk_step, d_rel, g_rel, scan_k;
-        float felt_atk, rsc, t60, lpan = 0.0f, send_d, fb_d, wet, rv_dd[4], ul, uk, hmr, wood, metal, glass;
+        float lfo, pmul, wob, size_s, dens_hz, gnorm, interval, dryg, grg, fc, atk_step, g_rel, scan_k;
+        float felt_atk, rsc, t60, lpan = 0.0f, send_d, fb_d, wet, rv_dd[RV_NL], ul, uk, hmr, wood, metal, glass;
         uint8_t live[G_NG];
+        float vbl[CHUNK], vbr[CHUNK];   /* the dry piano of this chunk */
         int ng_live = 0, j;
         float act = 0.0f, txg, pumpg = 1.0f;
         int tick = 0, mem_rec = !E.mem_frozen;
@@ -1378,7 +1410,7 @@ void g_render(float *lr, uint32_t n, float gain)
             float msz = 0.15f + 0.3f * p->size, mint = msz * SR / 3.2f, span = (float)(E.mem_fill > 2u ? E.mem_fill - 2u : 1u);
             E.mem_g += (E.mem_gt - E.mem_g) * (E.mem_gt > E.mem_g ? 0.01f : 0.004f);
             if (E.mem_gt <= 0.0f && E.mem_g < 0.001f) { E.mem_on = 0; E.mem_frozen = 0; E.mem_fill = 0; }
-            E.mem_pos += (float)cn * 0.5f * p->mscan * p->mscan;
+            E.mem_pos += (float)cn * p->mscan * p->mscan;
             if (E.mem_pos >= span) E.mem_pos -= span;
             E.mem_next -= (float)cn;
             while (E.mem_next <= 0.0f && E.mem_on) {
@@ -1404,7 +1436,7 @@ void g_render(float *lr, uint32_t n, float gain)
                     if (p->halo != HALO_OFF && p->halo < NHALO && rndu() < p->hamt) semis = rndu() < 0.5f ? 12.0f : 7.0f;
                     E.mg[f].pos = (float)((E.mem_w + MEM_N - E.mem_fill) % MEM_N) + at;
                     if (E.mg[f].pos >= (float)MEM_N) E.mg[f].pos -= (float)MEM_N;
-                    E.mg[f].step = 0.5f * fm_exp2f(semis * (1.0f / 12.0f));
+                    E.mg[f].step = fm_exp2f(semis * (1.0f / 12.0f));
                     E.mg[f].ph = 0.0f;
                     E.mg[f].inc = 1.0f / (msz * SR);
                     pan = rnd() * (0.3f + 0.6f * p->width);
@@ -1441,7 +1473,6 @@ void g_render(float *lr, uint32_t n, float gain)
         E.ta = 1.0f - fm_expf(-6.2831853f * fc / SR);
         felt_atk = p->felt * 0.035f;    /* felt: the hammer softened */
         atk_step = (float)cn / (fm_maxf(exp_range(p->atk, 0.001f, 4.0f), felt_atk + 0.001f) * SR);
-        d_rel = chunk_coef(0.12f + p->pedal * p->pedal * 8.0f);
         g_rel = chunk_coef(exp_range(p->rel, 0.05f, 8.0f));
         scan_k = (1.0f - p->freeze) * (1.0f - p->freeze);
         instrument_chunk(p);
@@ -1460,7 +1491,15 @@ void g_render(float *lr, uint32_t n, float gain)
             if (!v->on) continue;
             voice_tick(v);
             v->aenv = fm_minf(1.0f, v->aenv + atk_step);
-            if (!v->held) { v->denv *= d_rel; v->genv *= g_rel; }
+            if (!v->held) {
+                /* the damper: slower on the long bass strings, faster above, none on the top octave and a half; lifted by
+                 * the pedal, half or wholly; and it takes the highs first */
+                float on = (1.0f - I.lift) * (1.0f - I.lift), k = fm_clampf(1.75f - 0.0115f * (v->m - 24.0f), 0.7f, 1.75f);
+                if (v->m > 89.5f) k = 14.0f;
+                v->denv *= fm_exp2f(-(float)cn * 1.442695f * on / (SR * (k * 0.12f + p->pedal * p->pedal * 8.0f)));
+                v->dmp += (on - v->dmp) * (1.0f - chunk_coef(0.03f + p->pedal * p->pedal * 2.0f));
+                v->genv *= g_rel;
+            }
             v->scan += (float)cn * smp_ratio * scan_k;
             {
                 const smp_ent_t *e = &smp_e[v->e];
@@ -1507,21 +1546,21 @@ void g_render(float *lr, uint32_t n, float gain)
                 const voice_t *v = &E.v[g->v];
                 float k = g->amp * v->genv * v->aenv * v->amp * v->kf * v->sw * grg * (1.0f / 32768.0f);
                 g->step = v->rate * g->rmul;
-                g->gl = k * g->pl;
-                g->gr = k * g->pr;
+                g->gtl = k * g->pl;
+                g->gtr = k * g->pr;
                 live[ng_live++] = (uint8_t)i;
             }
         rsc = 0.35f + 1.25f * p->rsize;
         t60 = 0.6f + fm_powf(p->rsize, 1.5f) * 14.0f;
-        for (i = 0; i < 4; i++) {
+        for (i = 0; i < RV_NL; i++) {
             float target = RV_BASE[i] * rsc;
             E.rv_d[i] += (target - E.rv_d[i]) * 0.02f;   /* the size glides (turning it bends the room a little) */
             if (E.rv_d[i] < 100.0f) E.rv_d[i] = target;
             E.rv_g[i] = fm_exp2f(-9.965784f * E.rv_d[i] / (SR * t60));
         }
         E.rv_mph += (float)cn * 0.6f / SR; if (E.rv_mph >= 1.0f) E.rv_mph -= 1.0f;
-        for (i = 0; i < 4; i++)         /* the lines' slow wander (no metallic ring), per chunk */
-            rv_dd[i] = E.rv_d[i] + (i & 1 ? 3.0f : -3.0f) * fm_sin_turns(E.rv_mph + 0.25f * (float)i) + 4.0f;
+        for (i = 0; i < RV_NL; i++)     /* the lines' slow wander (no metallic ring), per chunk */
+            rv_dd[i] = E.rv_d[i] + (i & 1 ? 4.0f : -4.0f) * fm_sin_turns(E.rv_mph + 0.125f * (float)i) + 6.0f;
         {                               /* each texture levelled: at LEVEL 100 about as loud as the piano */
             static const float TG[NTEX] = {0.0f, 2.3f, 3.5f, 5.0f, 3.0f, 2.0f, 6.0f};
             txg = p->tex != TEX_OFF && p->tex < NTEX ?
@@ -1536,95 +1575,104 @@ void g_render(float *lr, uint32_t n, float gain)
         glass = fm_clampf((p->strings - 0.5f) * 2.0f, 0.0f, 1.0f);
         fb_d = 0.2f + 0.55f * p->delay;
         wet = p->rmix;
+        /* ---- the dry piano, a voice at a time */
+        for (s = 0; s < cn; s++) vbl[s] = vbr[s] = 0.0f;
+        for (i = 0; i < G_NV; i++) {
+            voice_t *v = &E.v[i];
+            float gv, gs, rk;
+            if (!v->on || !v->dry_on) continue;
+            v->dg += (v->dgt - v->dg) * 0.0159f;   /* (gliding there: a step would tick) */
+            v->kfs = v->kf;
+            gs = v->gvp;
+            gv = v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * v->klev * dryg;   /* (the image is the recording's) */
+            v->gvp = gv;
+            gv = (gv - gs) / (float)cn;     /* a line from chunk to chunk: no steps */
+            rk = v->dmp > 0.002f ? 1.0f - fm_expf(-6.2831853f * exp_range(v->dmp, 16000.0f, 900.0f) / SR) : 1.0f;
+            {
+                const float pl = 0.7f - 0.15f * v->pan, pr = 0.7f + 0.15f * v->pan;
+                for (s = 0; s < cn; s++) {
+                    float ol, orr;
+                    v->dfrac += v->rate;
+                    while (v->dfrac >= 1.0f) {
+                        v->dfrac -= 1.0f;
+                        if (++v->dry.pos >= v->dry.len) { v->dry.pos = v->dry.loop; v->dgt *= 0.7f; }  /* back at the loop: it fades on, as a piano does */
+                        if (++v->dryb.pos >= v->dryb.len) v->dryb.pos = v->dryb.loop;
+                    }
+                    /* the two layers, blended */
+                    if (v->lx < 1.0f) smp_at(tab, &v->dry, v->dry.pos, v->dfrac, &ol, &orr); else ol = orr = 0.0f;
+                    if (v->lx > 0.0f) {
+                        float bl, br;
+                        smp_at(tab, &v->dryb, v->dryb.pos, v->dfrac, &bl, &br);
+                        ol += (bl - ol) * v->lx; orr += (br - orr) * v->lx;
+                    }
+                    ol *= 1.0f / 32768.0f; orr *= 1.0f / 32768.0f;
+                    if (ul > 0.0f) {        /* TUNING: the unison string, a few cents off: it beats, as an old piano does */
+                        float a, b;
+                        v->ufrac += v->urate;
+                        while (v->ufrac >= 1.0f) { v->ufrac -= 1.0f; if (++v->dryu.pos >= v->dryu.len) v->dryu.pos = v->dryu.loop; }
+                        smp_at(tab, &v->dryu, v->dryu.pos, v->ufrac, &a, &b);
+                        ol = ol * uk + a * ul * (1.0f / 32768.0f); orr = orr * uk + b * ul * (1.0f / 32768.0f);
+                    }
+                    v->vlp += v->va * (ol - v->vlp);
+                    v->vlpr += v->va * (orr - v->vlpr);
+                    ol = v->vlp; orr = v->vlpr;
+                    if (hmr > 0.0f) {       /* HAMMER: harder (a brighter strike), wood (a knock), metal (a ping, in octaves) */
+                        float hb = hmr * 1.8f * v->hk;
+                        v->hhp += 0.19f * (ol - v->hhp); v->hhpr += 0.19f * (orr - v->hhpr);
+                        ol += (ol - v->hhp) * hb; orr += (orr - v->hhpr) * hb;
+                        if (wood > 0.0f && v->hkn > 0.003f) {
+                            float nz;
+                            v->knk += 0.35f * (rnd() - v->knk);
+                            nz = v->knk * v->hkn * wood * 0.5f;
+                            ol += nz; orr += nz;
+                        }
+                        if (metal > 0.0f && v->menv > 0.002f) {
+                            float pg;
+                            v->mph += v->gf * 4.0f; if (v->mph >= 1.0f) v->mph -= 1.0f;
+                            pg = (fm_sin_turns(v->mph) + 0.45f * fm_sin_turns(v->mph * 2.0f)) * v->menv * metal * 0.16f;
+                            ol += pg; orr += pg;
+                        }
+                    }
+                    if (glass > 0.0f && v->genv2 > 0.002f) {   /* STRINGS, glass: partials an octave and two up, ringing */
+                        float gp;
+                        v->gph1 += v->gf * 2.0f; if (v->gph1 >= 1.0f) v->gph1 -= 1.0f;
+                        v->gph2 += v->gf * 4.0f * 1.0023f; if (v->gph2 >= 1.0f) v->gph2 -= 1.0f;
+                        gp = (0.6f * fm_sin_turns(v->gph1) + 0.4f * fm_sin_turns(v->gph2)) * v->genv2 * glass * 0.2f;
+                        ol += gp; orr += gp;
+                    }
+                    v->rlp += rk * (ol - v->rlp); v->rlpr += rk * (orr - v->rlpr);   /* the damper's felt */
+                    gs += gv;
+                    vbl[s] += v->rlp * gs * pl;
+                    vbr[s] += v->rlpr * gs * pr;
+                }
+            }
+        }
         /* ---- per sample */
         for (s = 0; s < cn; s++) {
             float L = 0.0f, R = 0.0f;
-            float dL = 0.0f, dR = 0.0f;
-            for (i = 0; i < G_NV; i++) {   /* the dry piano */
-                voice_t *v = &E.v[i];
-                float ol, orr, gv, fr;
-                if (!v->on || !v->dry_on) continue;
-                v->dfrac += v->rate;
-                while (v->dfrac >= 1.0f) {
-                    uint32_t was = v->dry.pos;
-                    v->d0 = v->d1; v->r0 = v->r1; dec_next2(&v->dry, &v->d1, &v->r1);
-                    v->b0 = v->b1; v->c0 = v->c1; dec_next2(&v->dryb, &v->b1, &v->c1);
-                    v->dfrac -= 1.0f;
-                    if (v->dry.pos < was) v->dgt *= 0.7f;  /* back at the loop: it fades on, as a piano does */
-                }
-                v->dg += (v->dgt - v->dg) * 0.0005f;   /* (gliding there: a step would tick) */
-                fr = v->dfrac;
-                {   /* the two layers, blended */
-                    float la = v->d0 + (v->d1 - v->d0) * fr, lb = v->b0 + (v->b1 - v->b0) * fr;
-                    float ra = v->r0 + (v->r1 - v->r0) * fr, rb = v->c0 + (v->c1 - v->c0) * fr;
-                    ol = (la + (lb - la) * v->lx) * (1.0f / 32768.0f);
-                    orr = (ra + (rb - ra) * v->lx) * (1.0f / 32768.0f);
-                }
-                if (ul > 0.0f) {        /* TUNING: the unison string, a few cents off: it beats, as an old piano does */
-                    float u;
-                    v->ufrac += v->urate;
-                    while (v->ufrac >= 1.0f) { v->u0 = v->u1; v->u1 = (float)dec_next(&v->dryu); v->ufrac -= 1.0f; }
-                    u = (v->u0 + (v->u1 - v->u0) * v->ufrac) * (1.0f / 32768.0f) * ul;
-                    ol = ol * uk + u; orr = orr * uk + u;
-                }
-                v->vlp += v->va * (ol - v->vlp);
-                v->vlpr += v->va * (orr - v->vlpr);
-                ol = v->vlp; orr = v->vlpr;
-                if (hmr > 0.0f) {       /* HAMMER: harder (a brighter strike), wood (a knock), metal (a ping, in octaves) */
-                    float hb = hmr * 1.8f * v->hk;
-                    v->hhp += 0.19f * (ol - v->hhp); v->hhpr += 0.19f * (orr - v->hhpr);
-                    ol += (ol - v->hhp) * hb; orr += (orr - v->hhpr) * hb;
-                    if (wood > 0.0f && v->hkn > 0.003f) {
-                        float nz;
-                        v->knk += 0.35f * (rnd() - v->knk);
-                        nz = v->knk * v->hkn * wood * 0.5f;
-                        ol += nz; orr += nz;
-                    }
-                    if (metal > 0.0f && v->menv > 0.002f) {
-                        float pg;
-                        v->mph += v->gf * 4.0f; if (v->mph >= 1.0f) v->mph -= 1.0f;
-                        pg = (fm_sin_turns(v->mph) + 0.45f * fm_sin_turns(v->mph * 2.0f)) * v->menv * metal * 0.16f;
-                        ol += pg; orr += pg;
-                    }
-                }
-                if (glass > 0.0f && v->genv2 > 0.002f) {   /* STRINGS, glass: partials an octave and two up, ringing */
-                    float gp;
-                    v->gph1 += v->gf * 2.0f; if (v->gph1 >= 1.0f) v->gph1 -= 1.0f;
-                    v->gph2 += v->gf * 4.0f * 1.0023f; if (v->gph2 >= 1.0f) v->gph2 -= 1.0f;
-                    gp = (0.6f * fm_sin_turns(v->gph1) + 0.4f * fm_sin_turns(v->gph2)) * v->genv2 * glass * 0.2f;
-                    ol += gp; orr += gp;
-                }
-                v->kfs += (v->kf - v->kfs) * 0.02f;
-                gv = v->dg * v->denv * v->aenv * v->amp * v->kfs * v->sw * v->klev * dryg;   /* (the image is the recording's) */
-                dL += ol * gv * (0.7f - 0.15f * v->pan);
-                dR += orr * gv * (0.7f + 0.15f * v->pan);
-            }
+            float dL = vbl[s], dR = vbr[s];
             instrument(p, &dL, &dR);    /* BODY, the strings ringing along, the dampers' sounds */
             L += dL; R += dR;
             {
             float gL = 0.0f, gR = 0.0f, ga;
             for (j = 0; j < ng_live; j++) {   /* the grains */
                 grain_t *g = &E.g[live[j]];
-                float o;
+                float ol, orr, w;
                 if (!g->on) continue;
                 g->ph += g->inc;
                 if (g->ph >= 1.0f) { grain_off(g); continue; }
-                if (g->rev) {           /* backwards, out of its buffer */
-                    int32_t i0;
-                    float fr;
-                    g->rpos -= g->step;
-                    if (g->rpos < 0.0f) { grain_off(g); continue; }
-                    i0 = (int32_t)g->rpos;
-                    fr = g->rpos - (float)i0;
-                    o = (float)rbuf[g->rb][i0] + (float)(rbuf[g->rb][i0 + 1] - rbuf[g->rb][i0]) * fr;
+                if (g->rev) {           /* backwards */
+                    g->frac -= g->step;
+                    while (g->frac < 0.0f) { g->frac += 1.0f; if (g->d.pos) g->d.pos--; }
                 } else {
                     g->frac += g->step;
-                    while (g->frac >= 1.0f) { g->s0 = g->s1; g->s1 = (float)dec_next(&g->d); g->frac -= 1.0f; }
-                    o = g->s0 + (g->s1 - g->s0) * g->frac;
+                    while (g->frac >= 1.0f) { g->frac -= 1.0f; if (++g->d.pos >= g->d.len) g->d.pos = g->d.loop; }
                 }
-                o *= window(g->ph);
-                gL += o * g->gl;
-                gR += o * g->gr;
+                smp_at(tab, &g->d, g->d.pos, g->frac, &ol, &orr);
+                w = window(g->ph);
+                g->gl += (g->gtl - g->gl) * 0.02f; g->gr += (g->gtr - g->gr) * 0.02f;
+                gL += ol * w * g->gl;
+                gR += orr * w * g->gr;
             }
             /* (plugin) the grains' level rider: many voices' clouds never pile up past a calm level */
             ga = fm_fabsf(gL) + fm_fabsf(gR);
@@ -1633,20 +1681,16 @@ void g_render(float *lr, uint32_t n, float gain)
             L += gL * I.lev_g;
             R += gR * I.lev_g;
             }
-            x_render(&L, &R);           /* the grains that listen */
-            if (mem_rec) {              /* MEMORY listens: the piano and its grains, at half the rate */
-                mem_h[mem_hw++ & 15u] = L + R;
-                if (E.mem_odd ^= 1u) {} else {
-                    mem_buf[E.mem_w] = mem_enc(mem_half_band());
-                    if (++E.mem_w >= MEM_N) E.mem_w = 0u;
-                    if (E.mem_fill < MEM_N) E.mem_fill++;
-                    E.mem_acc = 0.0f;
-                }
+            x_render(tab, &L, &R);           /* the grains that listen */
+            if (mem_rec) {              /* MEMORY listens: the piano and its grains */
+                mem_buf[0][E.mem_w] = L; mem_buf[1][E.mem_w] = R;
+                if (++E.mem_w >= MEM_N) E.mem_w = 0u;
+                if (E.mem_fill < MEM_N) E.mem_fill++;
             }
             if (E.mem_on) {             /* MEMORY's cloud */
                 for (j = 0; j < G_NM; j++) {
-                    float o, fr, a, b;
-                    int32_t i0;
+                    float fr, w;
+                    int32_t i0, i1;
                     if (!E.mg[j].on) continue;
                     E.mg[j].ph += E.mg[j].inc;
                     if (E.mg[j].ph >= 1.0f) { E.mg[j].on = 0; continue; }
@@ -1654,11 +1698,10 @@ void g_render(float *lr, uint32_t n, float gain)
                     if (E.mg[j].pos >= (float)MEM_N) E.mg[j].pos -= (float)MEM_N;
                     i0 = (int32_t)E.mg[j].pos;
                     fr = E.mg[j].pos - (float)i0;
-                    a = mem_dec(mem_buf[i0]);
-                    b = mem_dec(mem_buf[i0 + 1u >= MEM_N ? 0 : i0 + 1]);
-                    o = (a + (b - a) * fr) * window(E.mg[j].ph);
-                    L += o * E.mg[j].gl;
-                    R += o * E.mg[j].gr;
+                    i1 = i0 + 1 >= (int32_t)MEM_N ? 0 : i0 + 1;
+                    w = 1.12f * window(E.mg[j].ph);
+                    L += (mem_buf[0][i0] + (mem_buf[0][i1] - mem_buf[0][i0]) * fr) * w * E.mg[j].gl;
+                    R += (mem_buf[1][i0] + (mem_buf[1][i1] - mem_buf[1][i0]) * fr) * w * E.mg[j].gr;
                 }
             }
             if (pumpg < 1.0f) { L *= pumpg; R *= pumpg; }
@@ -1684,32 +1727,47 @@ void g_render(float *lr, uint32_t n, float gain)
                 uint32_t rl = E.dl_w + DL_N - DL_L, rr = E.dl_w + DL_N - DL_R;
                 if (rl >= DL_N) rl -= DL_N;
                 if (rr >= DL_N) rr -= DL_N;
-                dlo = (float)dl_buf[0][rl] * (1.0f / 32767.0f);
-                dro = (float)dl_buf[1][rr] * (1.0f / 32767.0f);
+                dlo = dl_buf[0][rl];
+                dro = dl_buf[1][rr];
                 E.dl_lpl += 0.35f * (dro - E.dl_lpl);   /* each repeat darker */
                 E.dl_lpr += 0.35f * (dlo - E.dl_lpr);
-                dl_buf[0][E.dl_w] = (int16_t)(fm_clampf(in + fb_d * E.dl_lpl, -1.0f, 1.0f) * 32767.0f);
-                dl_buf[1][E.dl_w] = (int16_t)(fm_clampf(fb_d * E.dl_lpr, -1.0f, 1.0f) * 32767.0f);
+                dl_buf[0][E.dl_w] = fm_clampf(in + fb_d * E.dl_lpl, -2.0f, 2.0f);
+                dl_buf[1][E.dl_w] = fm_clampf(fb_d * E.dl_lpr, -2.0f, 2.0f);
                 if (++E.dl_w >= DL_N) E.dl_w = 0u;
                 L += dlo * 0.85f;
                 R += dro * 0.85f;
             }
-            /* the reverb: four lines, a Hadamard mix, damped, its size and decay from ROOM */
+            /* the reverb: the first echoes off the walls, four diffusers each side, then eight lines in a Hadamard mix,
+             * damped, its size and decay from ROOM */
             if (wet > 0.001f) {
-                float y[4], a, b, c, d, h[4], x = (L + R) * 0.18f, ol, orr;
-                int k;
-                for (k = 0; k < 4; k++) {
-                    y[k] = rd_line(rv_line[k], RV_MAXL, E.rv_w, rv_dd[k]);
-                    E.rv_lp[k] += 0.5f * (y[k] - E.rv_lp[k]);
+                float y[RV_NL], in[2], er[2] = {0.0f, 0.0f}, ol, orr;
+                int k, c;
+                rv_pre[0][E.rv_w & (RV_PRE - 1u)] = L; rv_pre[1][E.rv_w & (RV_PRE - 1u)] = R;
+                for (c = 0; c < 2; c++) {
+                    float x;
+                    for (k = 0; k < 6; k++)     /* (each wall sends some of the other side) */
+                        er[c] += RV_EG[k] * rv_pre[k & 1 ? 1 - c : c][(E.rv_w - (uint32_t)(RV_ET[c][k] * rsc)) & (RV_PRE - 1u)];
+                    x = rv_pre[c][(E.rv_w - (uint32_t)(260.0f * rsc)) & (RV_PRE - 1u)];
+                    for (k = 0; k < 4; k++) {
+                        float *b = rv_ap[c][k], g = k < 2 ? 0.70f : 0.60f, q = b[(E.rv_w - RV_AP[c][k]) & 1023u], u = x - g * q;
+                        b[E.rv_w & 1023u] = u;
+                        x = q + g * u;
+                    }
+                    in[c] = x * 0.18f;
                 }
-                a = E.rv_lp[0] + E.rv_lp[1]; b = E.rv_lp[0] - E.rv_lp[1];
-                c = E.rv_lp[2] + E.rv_lp[3]; d = E.rv_lp[2] - E.rv_lp[3];
-                h[0] = 0.5f * (a + c); h[1] = 0.5f * (b + d); h[2] = 0.5f * (a - c); h[3] = 0.5f * (b - d);
-                for (k = 0; k < 4; k++)
-                    rv_line[k][E.rv_w] = h[k] * E.rv_g[k] + (k & 1 ? -x : x);
-                if (++E.rv_w >= RV_MAXL) E.rv_w = 0u;
-                ol = E.rv_lp[0] + 0.6f * E.rv_lp[2];
-                orr = E.rv_lp[1] + 0.6f * E.rv_lp[3];
+                for (k = 0; k < RV_NL; k++) {
+                    y[k] = rd_line(rv_line[k], E.rv_w, rv_dd[k]);
+                    E.rv_lp[k] += 0.55f * (y[k] - E.rv_lp[k]);
+                    y[k] = E.rv_lp[k];
+                }
+                ol = 0.62f * (y[0] - y[2] + y[4] - y[6]) + 0.22f * er[0];
+                orr = 0.62f * (y[1] - y[3] + y[5] - y[7]) + 0.22f * er[1];
+                for (c = 1; c < RV_NL; c <<= 1)
+                    for (k = 0; k < RV_NL; k++)
+                        if (!(k & c)) { float a = y[k], b = y[k | c]; y[k] = a + b; y[k | c] = a - b; }
+                for (k = 0; k < RV_NL; k++)
+                    rv_line[k][E.rv_w & (RV_MAXL - 1u)] = y[k] * 0.35355339f * E.rv_g[k] + (k & 2 ? -in[k & 1] : in[k & 1]);
+                E.rv_w++;
                 E.rv_hpl += 0.004f * (ol - E.rv_hpl); ol -= E.rv_hpl;   /* no rumble */
                 E.rv_hpr += 0.004f * (orr - E.rv_hpr); orr -= E.rv_hpr;
                 L = L * (1.0f - 0.45f * wet) + ol * wet * 1.6f;
@@ -1722,8 +1780,8 @@ void g_render(float *lr, uint32_t n, float gain)
                 S.ck_env *= 0.9975f;
                 L += ck; R += ck;
             }
-            L = fm_tanhf(L * 1.1f);
-            R = fm_tanhf(R * 1.1f);
+            L = out_soft(L * 1.1f);     /* (plugin: clean; the processor's limiter looks ahead) */
+            R = out_soft(R * 1.1f);
             {
                 float lv = fm_fabsf(L) + fm_fabsf(R);
                 E.level += (lv * 0.5f - E.level) * 0.0005f;
@@ -1734,8 +1792,8 @@ void g_render(float *lr, uint32_t n, float gain)
         }
         E.tlpl = fm_flush(E.tlpl); E.tlpr = fm_flush(E.tlpr);
         E.dl_lpl = fm_flush(E.dl_lpl); E.dl_lpr = fm_flush(E.dl_lpr);
-        for (i = 0; i < 4; i++) E.rv_lp[i] = fm_flush(E.rv_lp[i]);
-        for (i = 0; i < G_NV; i++) { E.v[i].vlp = fm_flush(E.v[i].vlp); E.v[i].vlpr = fm_flush(E.v[i].vlpr); }
+        for (i = 0; i < RV_NL; i++) E.rv_lp[i] = fm_flush(E.rv_lp[i]);
+        for (i = 0; i < G_NV; i++) { E.v[i].vlp = fm_flush(E.v[i].vlp); E.v[i].vlpr = fm_flush(E.v[i].vlpr); E.v[i].rlp = fm_flush(E.v[i].rlp); E.v[i].rlpr = fm_flush(E.v[i].rlpr); }
         for (i = 0; i < 4; i++) { E.tx_lp[i] = fm_flush(E.tx_lp[i]); E.dr_y1[i] = fm_flush(E.dr_y1[i]); E.dr_y2[i] = fm_flush(E.dr_y2[i]); }
         for (i = 0; i < 2; i++) { E.tx_vl[i] = fm_flush(E.tx_vl[i]); E.tx_svl[i] = fm_flush(E.tx_svl[i]); E.tx_svb[i] = fm_flush(E.tx_svb[i]); }
     }

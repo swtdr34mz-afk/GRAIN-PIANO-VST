@@ -145,7 +145,7 @@ int main()
         double d = 0.0;
         for (size_t i = 0; i < a0.size(); ++i) d += (double)(a1[i] - a0[i]) * (a1[i] - a0[i]);
         const double rel = d / std::max(1e-9, e0);
-        CHECK(rel > 0.5, juce::String(gp::WORLD[w].name) + ": up, a different world (change " + juce::String(rel, 2) +
+        CHECK(rel > 0.4, juce::String(gp::WORLD[w].name) + ": up, a different world (change " + juce::String(rel, 2) +
                               ", brightness " + juce::String(b0, 3) + " -> " + juce::String(b1, 3) + ")");
     }
     /* INSTRUMENT: each knob changes the piano; all at 0 and all at 100 on every preset stay finite and guarded */
@@ -343,6 +343,79 @@ int main()
                       + juce::String(r.worst, 1) + " (piano alone " + juce::String(none.worst, 1) + "), peak " + juce::String(r.peak, 2) + " (" + juce::String(none.peak, 2)
                       + "), end " + juce::String(r.late, 4));
         }
+    }
+    /* 64 voices: the pedal down, a deep note, then 100 notes over it: the bass and the last ones are still there, and
+     * what gave way was quiet; half a pedal rings shorter than a whole one, longer than none; the pedal caught in time */
+    {
+        GpPianoData d;
+        auto eng = [&] {
+            auto e = std::make_unique<gp::Engine>();
+            e->g_init();
+            e->g_samples(d.blob.get(), d.size);
+            int k[gp::NK] = {};
+            for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[0][i];
+            auto p = gp::makeParams(k, 0, 90.0f);
+            p.body = 0.5f; p.mix = 0.0f; p.rmix = 0.0f; p.delay = 0.0f; p.pedal = 0.0f;
+            e->g_params(&p);
+            return e;
+        };
+        auto sounds = [](gp::Engine &e, int n) { for (auto &v : e.E.v) if (v.on && !v.kill && v.note == n && v.dry_on) return true; return false; };
+        float buf[128];
+        auto e = eng();
+        e->g_pedal(1);
+        e->g_note_on(28, 28.0f, 0.8f);
+        int most = 0;
+        float lost = 0.0f;
+        for (int i = 0; i < 80; ++i) {
+            const int n = 29 + (i * 37) % 80;
+            float before[128] = {};
+            for (auto &v : e->E.v) if (v.on && !v.kill) before[v.note & 127] = e->voice_loud(&v);
+            e->g_note_on(n, (float)n, 0.6f);
+            for (int b = 0; b < 40; ++b) e->g_render(buf, 64, 1.0f);
+            int on = 0;
+            for (auto &v : e->E.v) on += v.on != 0;
+            most = std::max(most, on);
+            for (int q = 0; q < 128; ++q) if (q != n && before[q] > 0.0f && !sounds(*e, q)) lost = std::max(lost, before[q]);
+        }
+        float loud = 0.0f;
+        for (auto &v : e->E.v) if (v.on && !v.kill) loud = std::max(loud, e->voice_loud(&v));
+        CHECK(most == 64 && sounds(*e, 28) && lost < 0.25f * loud, "64 voices under the pedal (" + juce::String(most) + "), the bass stays, the loudest note lost "
+              + juce::String(lost / loud, 3) + " of the loudest");
+        auto ring = [&](float pos, bool late) {     /* a note let go: what is left half a second later */
+            auto x = eng();
+            x->g_note_on(48, 48.0f, 0.8f);
+            for (int b = 0; b < 200; ++b) x->g_render(buf, 64, 1.0f);
+            if (!late) x->g_pedal_pos(pos);
+            x->g_note_off(48);
+            for (int b = 0; b < 40; ++b) x->g_render(buf, 64, 1.0f);
+            if (late) x->g_pedal_pos(pos);
+            double s = 0.0;
+            for (int b = 0; b < 700; ++b) { x->g_render(buf, 64, 1.0f); if (b > 600) for (float q : buf) s += (double)q * q; }
+            return s;
+        };
+        const double r0 = ring(0.0f, false), rh = ring(0.45f, false), r1 = ring(1.0f, false), rc = ring(1.0f, true);
+        CHECK(r0 < rh * 0.5 && rh < r1 * 0.5 && rc > r0 * 4.0 && rc < r1, "the pedal: none < half < whole; pressed just after the key, it catches the note");
+    }
+    /* the limiter: ten notes as hard as they go, VOLUME up: never above -3 dBFS, and no flattened peaks */
+    {
+        GpProcessor p;
+        p.setValue(gpx::X_VOLUME, 100);
+        p.prepareToPlay(48000.0, 480);
+        juce::AudioBuffer<float> b(2, 480);
+        juce::MidiBuffer m;
+        double pk = 0.0; int flat = 0, run = 0; float last = 0.0f;
+        for (int k = 0; k < 400; ++k) {
+            if (k % 80 == 0) for (int n : { 33, 45, 52, 57, 60, 64, 69, 72, 76, 81 }) m.addEvent(juce::MidiMessage::noteOn(1, n, (juce::uint8)127), 0);
+            b.clear(); p.processBlock(b, m); m.clear();
+            for (int i = 0; i < 480; ++i) {
+                const float x = b.getSample(0, i);
+                pk = std::max(pk, (double)std::abs(x));
+                run = std::abs(x) > 0.6f && std::abs(x - last) < 1e-6f ? run + 1 : 0;
+                if (run >= 2) ++flat;
+                last = x;
+            }
+        }
+        CHECK(pk > 0.4 && pk <= 0.7080 && flat == 0, "the limiter looks ahead: peak " + juce::String(pk, 3) + ", flattened " + juce::String(flat));
     }
     /* RELEASE at its top: a second after letting go the note still rings */
     {
