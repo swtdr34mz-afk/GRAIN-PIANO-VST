@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+- Clear bass runs: the dampers stop the low strings quickly, the presets' ringing on is for the notes above C3, and the grains of low notes are shorter and quieter
+- No bass in the reverb and the delay any more (a low cut at 160 Hz)
 
 ## 1.8
 - No more crackle when you turn INFINITE or ROOM while playing: the old and the new room fade into each other, without bending the pitch
