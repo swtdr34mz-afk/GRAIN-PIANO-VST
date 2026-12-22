@@ -7,6 +7,10 @@
 - Twenty loud notes stay clean: no saturation, the limiter turns them down smoothly
 - Letting go of the pedal after a lot of notes never leaves one hanging
 
+## 1.7
+- MIDI Learn keeps the channel: the same CC on two channels can drive two controls (CH1 CC45 and CH2 CC45); CCs learned before still answer on every channel <!-- no-announce -->
+- Fix: a knob turned with the mouse wheel just before the window closes no longer loses its automation in the DAW <!-- no-announce -->
+
 ## 1.6
 - PANIC button: silences every note, grain, the room and the texture at once, and your sound stays as it is. The DAW's own "all sound off" does the same
 - Rain, sea, tape and the other textures now fade out a few seconds after you stop playing. Before, they never ended
