@@ -245,7 +245,6 @@ typedef struct {
     uint8_t on, held, e, dry_on, ng;
     uint8_t kill, pheld;                /* 1: taken for another note: it fades out first (no click), then pnote;
                                          * 2: let go for good (struck again elsewhere): it fades out, then off; 3: slowly */
-    float kfs;                          /* kf, smoothed per sample (no steps) */
     uint8_t low, plow;                  /* LOW SPLIT: a bass note (LOW_*); the next one's */
     uint16_t note, pnote;               /* the note's id, the next one's */
     float m, pm, pvel, kf;              /* the pitch (MIDI, fractions too), the next note's pitch and velocity; the fade */
@@ -814,7 +813,7 @@ static void voice_strike(voice_t *v, int note, float m, float vel)
     v->ufrac = 0.0f;
     v->gvp = 0.0f; v->rlp = v->rlpr = 0.0f; v->dmp = 0.0f; v->vlp = v->vlpr = 0.0f;
     v->dfrac = 0.0f; v->dg = v->dgt = 1.0f; v->dry_on = 1;
-    v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kfs = 1.0f; v->kill = 0;
+    v->denv = 1.0f; v->genv = 1.0f; v->kf = 1.0f; v->kill = 0;
     v->press = v->ptarget = 0.0f; v->sw = 1.0f;
     v->scan = 0.0f;
     v->gnext = 0.0f;
@@ -881,7 +880,7 @@ static void voice_tick(voice_t *v)
     if (!v->kill) return;
     /* ~3 ms (a note waits), ~10 ms, or (3: struck again with the pedal down: the hammer meets a ringing string) ~150 ms */
     v->kf *= v->kill == 1 ? 0.72f : v->kill == 2 ? 0.9f : 0.97f;
-    if (v->kf > 0.003f || v->kfs > 0.003f) return;
+    if (v->kf > 0.003f) return;         /* (kf alone: a voice with only grains left has to end too, or it hangs here for good) */
     for (i = 0; i < G_NG; i++)
         if (E.g[i].on && &E.v[E.g[i].v] == v) grain_off(&E.g[i]);
     v->ng = 0;
@@ -1571,7 +1570,7 @@ void g_render(float *lr, uint32_t n, float gain)
         dens_hz = p->dens * p->dens * 70.0f;
         gnorm = 1.5f / fm_sqrtf(1.0f + 0.7f * dens_hz * size_s);
         interval = dens_hz > 0.05f ? SR / dens_hz : 1e9f;
-        dryg = fm_minf(1.0f, 2.0f * (1.0f - p->mix));
+        dryg = fm_clampf(2.0f * (1.0f - p->mix), 0.25f, 1.0f);   /* (never without the piano: a key always answers) */
         grg = fm_minf(1.0f, 2.0f * p->mix) * (dens_hz > 0.05f ? 1.0f : 0.0f);
         if (first) E.s_grg = grg;
         E.s_grg += (grg - E.s_grg) * 0.06f;
@@ -1721,7 +1720,6 @@ void g_render(float *lr, uint32_t n, float gain)
             float gv, gs, rk, *bl_ = vbl, *br_ = vbr;
             if (!v->on || !v->dry_on) continue;
             v->dg += (v->dgt - v->dg) * 0.0159f;   /* (gliding there: a step would tick) */
-            v->kfs = v->kf;
             gs = v->gvp;
             gv = v->dg * v->denv * v->aenv * v->amp * v->kf * v->sw * v->klev * (v->low == LOW_DRY ? 1.0f : dryg) * (v->low ? p->lowg : 1.0f);
             if (v->low == LOW_DRY) { bl_ = lbl; br_ = lbr; anyl = 1; }   /* (the image is the recording's) */

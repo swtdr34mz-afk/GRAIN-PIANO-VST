@@ -1,3 +1,5 @@
+#include <thread>
+#include <atomic>
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 swtdr34mz */
 /* GRAIN PIANO's tests, without a DAW: every preset sounds (finite, never above -3 dBFS), a long RELEASE really rings,
@@ -47,6 +49,156 @@ struct Run {
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    /* no voice hangs while it fades: the four macros up, 400 quick notes with the pedal, then a second: none is still on
+     * its way out, and a new note sounds at once (voices with only grains left never ended: silent until loaded again) */
+    {
+        GpPianoData d;
+        for (int pr = 0; pr < NPRESET; ++pr) {
+            auto e = std::make_unique<gp::Engine>();
+            e->g_init();
+            e->g_samples(d.blob.get(), d.size);
+            int k[gp::NK] = {}, w[4] = { 60, 50, 70, 40 };
+            for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[pr][i];
+            auto p = gp::makeParams(k, pr, 90.0f, w);
+            p.body = 0.5f;
+            e->g_params(&p);
+            juce::Random q(pr);
+            float buf[128];
+            for (int n = 0; n < 400; ++n) {
+                const int key = 30 + q.nextInt(24);
+                if (n % 40 == 0) e->g_pedal((n / 40) & 1);
+                e->g_note_on(key, (float)key, 0.4f + 0.5f * q.nextFloat());
+                for (int b = 0; b < 60 + q.nextInt(120); ++b) e->g_render(buf, 64, 1.0f);
+                if (q.nextInt(3)) e->g_note_off(key);
+            }
+            e->g_pedal(0);
+            for (int b = 0; b < 700; ++b) e->g_render(buf, 64, 1.0f);
+            int hang = 0;
+            for (auto &v : e->E.v) hang += v.on && v.kill;
+            CHECK(hang == 0, juce::String(gp::PRESET_NAME[pr]) + ": voices hanging in their fade: " + juce::String(hang));
+        }
+    }
+    if (auto *zz = std::getenv("GP_LIVE")) {        /* as it is played: the audio on its own thread, the panel's clicks from here */
+        const int rounds = juce::String(zz).getIntValue();
+        int dead = 0, weak = 0, n = 0;
+        for (int r = 0; r < rounds; ++r) {
+            juce::Random rnd(1000 + r);
+            GpProcessor p;
+            const double rate = rnd.nextBool() ? 44100.0 : 48000.0;
+            const int maxb = (const int[]){ 256, 480, 1024, 4096, 8192 }[r % 5];
+            p.prepareToPlay(rate, maxb);
+            std::atomic<bool> stop{ false }, probe{ false }, quietKeys{ false };
+            std::atomic<float> peak{ 0.0f };
+            std::atomic<int> blocks{ 0 };
+            std::thread audio([&] {
+                juce::Random q(r);
+                juce::AudioBuffer<float> b(2, maxb);
+                std::vector<int> down;
+                bool ped = false;
+                while (!stop) {
+                    const int N = q.nextInt(4) ? maxb : 1 + q.nextInt(maxb);
+                    juce::AudioBuffer<float> v(b.getArrayOfWritePointers(), 2, N);
+                    juce::MidiBuffer m;
+                    if (!quietKeys) {
+                        for (int e = 0; e < 1 + N / 2000; ++e) if (q.nextInt(1 + 2500 / N) == 0) { const int k = 28 + q.nextInt(60); m.addEvent(juce::MidiMessage::noteOn(1, k, (juce::uint8)(30 + q.nextInt(97))), q.nextInt(N)); down.push_back(k); }
+                        if ((int)down.size() > 5 || (!down.empty() && q.nextInt(6) == 0)) { m.addEvent(juce::MidiMessage::noteOff(1, down.front()), N - 1); down.erase(down.begin()); }
+                        if (q.nextInt(60) == 0) { ped = !ped; m.addEvent(juce::MidiMessage::controllerEvent(1, 64, ped ? 127 : 0), 0); }
+                    } else {
+                        for (int k : down) m.addEvent(juce::MidiMessage::noteOff(1, k), 0);
+                        down.clear();
+                        if (ped) { ped = false; m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0); }
+                    }
+                    if (probe.exchange(false)) { m.addEvent(juce::MidiMessage::noteOff(1, 60), 0); m.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), N > 1 ? 1 : 0); peak = 0.0f; }
+                    v.clear();
+                    p.processBlock(v, m);
+                    peak = std::max(peak.load(), v.getMagnitude(0, N));
+                    blocks += N;
+                }
+            });
+            auto wait = [&](double sec) { const int t = blocks + (int)(sec * rate); while (blocks < t) juce::Thread::sleep(1); };
+            for (int s = 0; s < 12; ++s) {
+                for (int w = 0; w < 4; ++w) if (rnd.nextBool()) { const int to = rnd.nextInt(101); for (int v = p.value(gpx::X_W1 + w); v != to; v += v < to ? 1 : -1) { p.setValue(gpx::X_W1 + w, v); if (v % 8 == 0) wait(0.01); } }
+                if (rnd.nextInt(5) == 0) p.setValue(gp::K_PULSE, rnd.nextInt(gpx::maxOf(gp::K_PULSE) + 1));
+                wait(0.3 + rnd.nextFloat());
+                p.setCurrentProgram((p.program.load() + 1) % NPRESET);
+                quietKeys = true;
+                wait(rnd.nextInt(3) ? 0.1 : 5.0);
+                probe = true;
+                wait(0.45);
+                const float a = peak;
+                ++n;
+                if (a < 0.02f) {
+                    for (int w = 0; w < 4; ++w) p.setValue(gpx::X_W1 + w, 0);
+                    wait(0.5); probe = true; wait(0.6);
+                    const float c = peak;
+                    c < 0.02f ? ++dead : ++weak;
+                    std::cout << (c < 0.02f ? "DEAD " : "weak ") << r << "/" << s << " preset " << p.program.load() << " " << a << " then " << c << " block " << maxb << std::endl;
+                }
+                quietKeys = false;
+            }
+            stop = true;
+            audio.join();
+        }
+        std::cout << "live: " << n << " switches, dead " << dead << ", weak " << weak << std::endl;
+        return 0;
+    }
+    /* a preset picked while MELT, FLOW, INFINITE, GLOW are up (a YouTube report: silent until the plugin is loaded again):
+     * it always sounds, whatever was turned before, played on or paused, at every rate and block */
+    {
+        juce::Random rnd(20261222);
+        const int rounds = std::getenv("GP_FUZZ") ? juce::String(std::getenv("GP_FUZZ")).getIntValue() : 12;
+        juce::String bad;
+        for (int r = 0; r < rounds && bad.isEmpty(); ++r) {
+            GpProcessor p;
+            const double rate = (const double[]){ 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 }[rnd.nextInt(5)];
+            const int block = (const int[]){ 32, 64, 128, 441, 512, 1024, 2048 }[rnd.nextInt(7)];
+            p.prepareToPlay(rate, block);
+            juce::AudioBuffer<float> b(2, block);
+            juce::MidiBuffer m;
+            juce::String log;
+            auto go = [&](double sec) { float pk = 0.0f; for (int n = 0; n < (int)(sec * rate / block) + 1; ++n) { b.clear(); p.processBlock(b, m); m.clear();
+                for (int c = 0; c < 2; ++c) for (int i = 0; i < block; ++i) { const float x = b.getSample(c, i); pk = std::isfinite(x) ? std::max(pk, std::abs(x)) : 1e9f; } } return pk; };
+            for (int step = 0; step < 14 && bad.isEmpty(); ++step) {
+                const int notes = 1 + rnd.nextInt(6), low = 30 + rnd.nextInt(45);
+                for (int w = 0; w < 4; ++w) if (rnd.nextInt(3)) { const int v = rnd.nextInt(5) ? 25 + rnd.nextInt(76) : 0; p.setValue(gpx::X_W1 + w, v); log << "W" << w << "=" << v << " "; }
+                if (rnd.nextInt(4) == 0) for (int w = 0; w < 4; ++w) p.setValue(gpx::X_W1 + w, 0);
+                if (rnd.nextInt(3) == 0) { p.setValue(gp::K_M1, rnd.nextInt(101)); p.setValue(gp::K_M2, rnd.nextInt(101)); }
+                const bool pedal = rnd.nextInt(3) == 0, holdOver = rnd.nextBool();
+                if (pedal) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+                for (int n = 0; n < notes; ++n) m.addEvent(juce::MidiMessage::noteOn(1, low + n * 4, (juce::uint8)(40 + rnd.nextInt(88))), rnd.nextInt(block));
+                go(0.05 + rnd.nextFloat() * 1.2);
+                if (!holdOver) for (int n = 0; n < notes; ++n) m.addEvent(juce::MidiMessage::noteOff(1, low + n * 4), 0);
+                if (rnd.nextInt(3) == 0) go(rnd.nextFloat() * 6.0);
+                const int pr = rnd.nextInt(NPRESET);
+                p.setCurrentProgram(pr);
+                log << "-> " << pr << " | ";
+                if (rnd.nextBool()) go(rnd.nextFloat() * 0.5);
+                if (holdOver) for (int n = 0; n < notes; ++n) m.addEvent(juce::MidiMessage::noteOff(1, low + n * 4), 0);
+                if (pedal) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+                go(rnd.nextInt(3) ? 0.05 : 7.0);
+                go(0.02);
+                m.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
+                const float pk = go(0.4);
+                m.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+                if (std::getenv("GP_FUZZ") && !(pk > 0.02f && pk < 1.0f)) {
+                    for (int w = 0; w < 4; ++w) p.setValue(gpx::X_W1 + w, 0);
+                    go(1.0);
+                    m.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
+                    const float again = go(0.5);
+                    m.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+                    p.setCurrentProgram(0); go(0.5);
+                    m.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)100), 0);
+                    const float grand = go(0.5);
+                    m.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+                    std::cout << (grand > 0.02f ? "quiet " : "DEAD  ") << r << "/" << step << " preset " << pr << " peak " << pk << " macros down " << again << " grand " << grand << " " << rate << "/" << block << "\n";
+                    if (grand > 0.02f) continue;
+                }
+                if (!(pk > 0.02f && pk < 1.0f)) bad << "round " << r << ", step " << step << ", " << rate << "/" << block << ", peak " << pk << ": " << log;
+            }
+        }
+        CHECK(bad.isEmpty(), "a preset picked with the PERFORM macros up always sounds (" + juce::String(rounds) + " rounds) " + bad);
+        if (std::getenv("GP_FUZZ")) return fails ? 1 : 0;
+    }
     /* crackle: chords ringing while something is done. A click is a jump of the slope far above its own neighbourhood */
     {
         struct Act { juce::String name; std::function<void(GpProcessor &, int k, juce::MidiBuffer &)> f; };

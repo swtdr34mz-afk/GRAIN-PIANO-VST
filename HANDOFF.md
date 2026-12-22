@@ -35,6 +35,9 @@
 
 - Clear bass: low_part (C1 .. C3) scales PEDAL's ringing on, the grains' release and level; low_cut (160 Hz) before room and delay.
 
+- A voice's fade ends by kf alone (kfs is gone: it hung voices with only grains left). GP_LIVE=30: played live from two threads,
+  presets switched with the macros up; GP_FUZZ=n the same in one thread.
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.
