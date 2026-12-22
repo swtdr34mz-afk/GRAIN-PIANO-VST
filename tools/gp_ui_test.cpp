@@ -47,6 +47,112 @@ struct Run {
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    /* crackle: chords ringing while something is done. A click is a jump of the slope far above its own neighbourhood */
+    {
+        struct Act { juce::String name; std::function<void(GpProcessor &, int k, juce::MidiBuffer &)> f; };
+        /* 14 s would hide nothing a shorter run shows: 1100 blocks of 128; notes at 0 and 560, the act from 90 on */
+        auto run = [](int prog, const std::vector<int> &notes, bool pedal, double rate, const Act &a, int &where) {
+            GpProcessor p;
+            p.setCurrentProgram(prog);
+            if (prog == 7) p.setValue(gp::K_TLEV, 0);       /* (STARDUST's vinyl ticks by itself) */
+            p.setValue(gpx::X_CLICK, 0);                    /* (the metronome clicks, it should) */
+            if (auto *z = std::getenv("GP_KNOBS")) for (auto &t : juce::StringArray::fromTokens(z, ",", "")) p.setValue(t.upToFirstOccurrenceOf("=", false, false).getIntValue(), t.fromFirstOccurrenceOf("=", false, false).getIntValue());
+            p.prepareToPlay(rate, 128);
+            juce::AudioBuffer<float> b(2, 128);
+            juce::MidiBuffer m;
+            std::vector<double> x[2];
+            std::vector<char> skip;
+            for (int k = 0; k < 1100; ++k) {
+                if (pedal && k == 0) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+                if (k == 0 || k == 560) for (int n : notes) m.addEvent(juce::MidiMessage::noteOn(1, k ? n + 2 : n, (juce::uint8)75), 0);
+                if (k == 540) for (int n : notes) m.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+                if (k >= 90 && a.f) a.f(p, k, m);
+                bool struck = false;
+                for (const auto e : m) struck = struck || e.getMessage().isNoteOn();
+                b.clear(); p.processBlock(b, m); m.clear();
+                skip.push_back(struck ? 1 : 0);
+                for (int c = 0; c < 2; ++c) for (int i = 0; i < 128; ++i) x[c].push_back(b.getSample(c, i));
+            }
+            int n = 0;
+            where = -1;
+            for (auto &y : x) {
+                std::vector<double> d(y.size(), 0.0), c(y.size() + 1, 0.0);
+                /* the sixth difference: a piano has next to nothing up there, a jump of 0.0002 shows */
+                for (size_t i = 6; i < y.size(); ++i) d[i] = std::abs(y[i] + y[i - 6] - 6.0 * (y[i - 1] + y[i - 5]) + 15.0 * (y[i - 2] + y[i - 4]) - 20.0 * y[i - 3]);
+                for (size_t i = 0; i < d.size(); ++i) c[i + 1] = c[i] + d[i];
+                for (size_t i = 88 * 128; i + 220 < d.size(); ++i) {
+                    bool near = false;                              /* (a strike is a strike: 30 blocks after it) */
+                    for (int q = 0; q < 30 && !near; ++q) near = (int)(i / 128) - q >= 0 && skip[i / 128 - (size_t)q];
+                    if (near) { i += 127 - i % 128; continue; }
+                    const double avg = (c[i + 221] - c[i - 220] - d[i]) / 440.0;
+                    if (d[i] > 0.003 && d[i] > 9.0 * avg) {
+                        ++n; if (where < 0) where = (int)(i / 128);
+                        if (std::getenv("GP_CRACKLE")) { std::cout << "  " << i << " (" << (double)i / rate << " s): slope " << d[i] << ", around " << avg << " |";
+                            for (int q = -8; q <= 8; ++q) std::cout << " " << juce::String(y[i + (size_t)q], 5); std::cout << "\n   d:"; for (int q = -14; q <= 14; ++q) std::cout << " " << juce::String(1e4 * d[i + (size_t)q], 1); std::cout << "\n"; }
+                        i += 32;
+                    }
+                }
+            }
+            return n;
+        };
+        auto tri = [](int k, int len) { const double t = std::fmod((k - 90) / (double)len, 2.0); return t < 1.0 ? t : 2.0 - t; };
+        auto turned = [&](int knob) { return [knob, tri](GpProcessor &p, int k, juce::MidiBuffer &) {
+            const int lo = gpx::minOf(knob), hi = gpx::maxOf(knob); p.setValue(knob, lo + juce::roundToInt(tri(k, 230) * (hi - lo))); }; };
+        auto thrown = [&](int knob) { return [knob](GpProcessor &p, int k, juce::MidiBuffer &) {
+            if ((k - 90) % 130 == 0) p.setValue(knob, ((k - 90) / 130) & 1 ? gpx::minOf(knob) : gpx::maxOf(knob)); }; };
+        std::vector<Act> acts { { "nothing", {} } };
+        for (int k = 0; k < gpx::NPARAM; ++k) {
+            if (!gpx::exists(k) || k == gpx::X_CLICK) continue;
+            if (k != gp::K_TEX) acts.push_back({ gpx::paramName(k) + " turned", turned(k) });   /* (TEXTURE passes VINYL: that one crackles) */
+            acts.push_back({ gpx::paramName(k) + " thrown", thrown(k) });
+        }
+        auto ev = [&](const char *n, std::function<void(GpProcessor &, int, juce::MidiBuffer &)> f) { acts.push_back({ n, std::move(f) }); };
+        ev("the four PERFORM macros at once", [tri](GpProcessor &p, int k, juce::MidiBuffer &) { for (int i = 0; i < 4; ++i) p.setValue(gpx::X_W1 + i, juce::roundToInt(100 * tri(k + 40 * i, 90 + 37 * i))); });
+        ev("INFINITE full and every knob of SPACE", [tri](GpProcessor &p, int k, juce::MidiBuffer &) { p.setValue(gpx::X_W3, 100);
+            for (int q : { gp::K_RSIZE, gp::K_RMIX, gp::K_DELAY, gp::K_REV, gp::K_HAMT }) p.setValue(q, juce::roundToInt(100 * tri(k + 17 * q, 60 + 3 * q))); });
+        ev("presets switched", [](GpProcessor &p, int k, juce::MidiBuffer &) { if (k % 100 == 0) p.setCurrentProgram((p.program.load() + 1 == 7 ? 0 : p.program.load() + 1) % 7); });
+        ev("pedal up and down", [](GpProcessor &, int k, juce::MidiBuffer &m) { if (k % 60 == 0) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, (k / 60) & 1 ? 0 : 127), 40); });
+        ev("half pedal, sliding", [tri](GpProcessor &, int k, juce::MidiBuffer &m) { m.addEvent(juce::MidiMessage::controllerEvent(1, 64, juce::roundToInt(127 * tri(k, 70))), 0); });
+        ev("pressure", [tri](GpProcessor &p, int k, juce::MidiBuffer &m) { if (k == 90) p.setValue(gp::K_PAMT, 100); if (k % 220 == 90) p.setValue(gp::K_PRESS, (k / 220) % 5); m.addEvent(juce::MidiMessage::channelPressureChange(1, juce::roundToInt(127 * tri(k, 50))), 0); });
+        ev("pitch bend, controllers", [tri](GpProcessor &, int k, juce::MidiBuffer &m) { m.addEvent(juce::MidiMessage::pitchWheel(1, juce::roundToInt(16383 * tri(k, 80))), 0); m.addEvent(juce::MidiMessage::controllerEvent(1, 1, juce::roundToInt(127 * tri(k, 60))), 0); });
+        ev("PANIC", [](GpProcessor &p, int k, juce::MidiBuffer &) { if (k == 300) p.panic(); });
+        ev("all notes off", [](GpProcessor &, int k, juce::MidiBuffer &m) { if (k == 300) m.addEvent(juce::MidiMessage::allNotesOff(1), 0); });
+        ev("70 keys over the pedal then silence", [](GpProcessor &, int k, juce::MidiBuffer &m) { if (k == 90) m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+            if (k >= 100 && k < 240 && k % 2 == 0) { const int n = 28 + ((k - 100) / 2 * 37) % 70; m.addEvent(juce::MidiMessage::noteOn(1, n, (juce::uint8)70), 0); m.addEvent(juce::MidiMessage::noteOff(1, n), 100); } });
+        ev("LOOP recorded, played, cleared", [](GpProcessor &p, int k, juce::MidiBuffer &) { if (k == 100 || k == 420) p.loopRec(); if (k == 700) p.loopPlay(); if (k == 900) p.loopClear(); });
+        ev("DRY BASS on and off", [](GpProcessor &p, int k, juce::MidiBuffer &) { if (k % 120 == 0) p.setValue(gpx::X_LOW, (k / 120) % 3); });
+
+        if (auto *q = std::getenv("GP_CRACKLE")) {     /* one of them: "preset many rate name" */
+            auto t = juce::StringArray::fromTokens(q, ",", "");
+            int wh = 0;
+            for (auto &a : acts) if (a.name == t[3])
+                std::cout << a.name << ": " << run(t[0].getIntValue(), t[1].getIntValue() ? std::vector<int>{ 28, 33, 36, 40, 43, 45, 48, 52, 55, 57, 60, 64, 67, 69, 72, 76, 79, 81, 84, 88 } : std::vector<int>{ 45, 57, 60, 64, 69 },
+                                                  t[1].getIntValue() != 0, t[2].getDoubleValue(), a, wh) << " at block " << wh << "\n";
+            return 0;
+        }
+        const bool all = std::getenv("GP_STRESS") != nullptr;          /* everything: a quarter of an hour; else a cross-section */
+        const int part = all ? juce::String(std::getenv("GP_STRESS")).getIntValue() : 0;
+        const std::vector<int> five { 45, 57, 60, 64, 69 };
+        const std::vector<int> twenty { 28, 33, 36, 40, 43, 45, 48, 52, 55, 57, 60, 64, 67, 69, 72, 76, 79, 81, 84, 88 };
+        juce::String bad;
+        int runs = 0, w = 0;
+        for (int pr = 0; pr < NPRESET; ++pr) {
+            for (size_t a = 0; a < acts.size(); ++a) {
+                if (all ? (pr % 2 != part % 2) : ((int)a + pr) % NPRESET != 0) continue;
+                if (pr == 7 && (acts[a].name.startsWith("Level") || acts[a].name.startsWith("Texture level"))) continue;
+                for (int many = 0; many < 2; ++many) {
+                    if (!all && many != (int)((a / 3 + (size_t)pr) & 1u)) continue;
+                    const double rate = (a + (size_t)pr) % 5 == 0 ? 96000.0 : (a + (size_t)pr) % 2 ? 48000.0 : 44100.0;
+                    int wh = -1;
+                    const int n = run(pr, many ? twenty : five, many != 0, rate, acts[a], wh);
+                    ++runs;
+                    if (n > 0) { ++w; bad << "\n      " << gp::PRESET_NAME[pr] << (many ? ", 20 notes: " : ", 5 notes: ") << acts[a].name << ": " << n << " (block " << wh << ", " << juce::roundToInt(rate) << ")"; }
+                }
+            }
+        }
+        CHECK(w == 0, "crackle: " + juce::String(runs) + " runs, 5 and 20 notes, every knob turned and thrown, everything pressed: " + juce::String(w) + " with a click" + bad);
+        if (all) { std::cout << (fails ? "FAILED" : "all good") << "\n"; return fails ? 1 : 0; }
+    }
 
     /* every preset: a loud chord, held, released */
     for (int pr = 0; pr < NPRESET; ++pr) {

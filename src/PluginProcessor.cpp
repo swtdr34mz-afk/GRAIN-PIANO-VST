@@ -71,9 +71,11 @@ void GpProcessor::prepareToPlay(double sampleRate, int)
     rendered = 0;
     pos = (double)LAT;
     laN = juce::jmax(16, juce::roundToInt(0.0015 * sampleRate));
-    laL.assign((size_t)laN, 0.0f); laR.assign((size_t)laN, 0.0f); laG.assign((size_t)laN, 1.0f);
+    laL.assign((size_t)laN, 0.0f); laR.assign((size_t)laN, 0.0f); 
+    laG.assign((size_t)((laN + 1) / 2), 1.0f); laG2.assign((size_t)(laN + 1 - (laN + 1) / 2), 1.0f);
+    laAt1 = laAt2 = 0;
     laQ.assign((size_t)laN + 2, {});
-    laQh = laQt = 0; laAt = 0; laT = 0; laSum = (double)laN;
+    laQh = laQt = 0; laAt = 0; laT = 0; laSum = (double)laG.size(); laSum2 = (double)laG2.size();
     setLatencySamples(juce::roundToInt((LAT + ba::Resampler::HALF) * sampleRate / ER) + laN - 1);
     limGain = 1.0f;
 }
@@ -257,7 +259,7 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
         sustain = false;
         previewOn = -1;
         panicState = 2;
-        panicLeft = getLatencySamples() + 256;
+        panicLeft = getLatencySamples() + laN + 256;
     }
 
     /* nothing playing, nothing coming and a second of silence behind: the engine rests (no CPU while idle) */
@@ -318,7 +320,10 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
     float *outL = buffer.getWritePointer(0), *outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
     float pk = 0.0f;
     for (int i = 0; i < N; ++i) {
-        float x[2] = { rs.read(0, pos) * vol, rs.read(1, pos) * vol };
+        if (volS < 0.0f) volS = volA = vol;
+        volA += (vol - volA) * (180.0f / (float)fs);     /* (twice: no corner) */
+        volS += (volA - volS) * (180.0f / (float)fs);
+        float x[2] = { rs.read(0, pos) * volS, rs.read(1, pos) * volS };
         for (int c = 0; c < 2; ++c) {
             const float y = x[c] - dcX[c] + dcR * dcY[c];
             dcX[c] = x[c];
@@ -344,24 +349,30 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
             while (laQ[laQh].second <= laT - laN) laQh = (laQh + 1) % cap;
             const float low = laQ[laQh].first;
             limGain = low < limGain ? low : limGain + (low - limGain) * rel;
-            laSum += (double)limGain - (double)laG[(size_t)laAt];
-            laG[(size_t)laAt] = limGain;
+            auto mean = [](std::vector<float> &v, int &q, double &sum, float in) {
+                sum += (double)in - (double)v[(size_t)q];
+                v[(size_t)q] = in;
+                if (++q == (int)v.size()) { q = 0; sum = 0.0; for (float e : v) sum += e; }   /* (afresh each round: no drift) */
+                return (float)(sum / (double)v.size());
+            };
+            const float g = mean(laG2, laAt2, laSum2, mean(laG, laAt1, laSum, limGain));
             laL[(size_t)laAt] = x[0]; laR[(size_t)laAt] = x[1];
-            if (++laAt == laN) {        /* (the sum afresh each round: no drift) */
-                laAt = 0;
-                laSum = 0.0;
-                for (float g : laG) laSum += g;
-            }
+            if (++laAt == laN) laAt = 0;
             ++laT;
-            const float g = (float)(laSum / laN);   /* the oldest in the window comes out now */
+            /* the oldest in the window comes out now */
             x[0] = juce::jlimit(-CEIL, CEIL, laL[(size_t)laAt] * g);
             x[1] = juce::jlimit(-CEIL, CEIL, laR[(size_t)laAt] * g);
         }
         if (panicState != 0) {
             if (panicState == 1) panicG = juce::jmax(0.0f, panicG - 125.0f / (float)fs);
-            else if (panicState == 2) { if (--panicLeft <= 0) { panicState = 3; for (int c = 0; c < 2; ++c) dcX[c] = dcY[c] = hfLp[c] = 0.0f; } }
+            else if (panicState == 2) { 
+                --panicLeft;                        /* (the engine is silent by laN + 64: the filters emptied, then the limiter runs out) */
+                if (panicLeft == laN + 64) for (int c = 0; c < 2; ++c) dcX[c] = dcY[c] = hfLp[c] = 0.0f;
+                if (panicLeft <= 0) panicState = 3;
+            }
             else if ((panicG += 500.0f / (float)fs) >= 1.0f) { panicG = 1.0f; panicState = 0; }
-            x[0] *= panicG; x[1] *= panicG;
+            const float g = panicG * panicG * (3.0f - 2.0f * panicG);
+            x[0] *= g; x[1] *= g;
         }
         if (outR) { outL[i] = x[0]; outR[i] = x[1]; }
         else outL[i] = 0.5f * (x[0] + x[1]);

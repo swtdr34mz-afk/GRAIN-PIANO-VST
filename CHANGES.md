@@ -1,6 +1,11 @@
 # Changes
 
 ## Unreleased
+- No more crackle when you turn INFINITE or ROOM while playing: the old and the new room fade into each other, without bending the pitch
+- Every knob glides now: over 2,000 test runs with 5 and 20 notes, every knob turned and thrown on every preset, without a single click
+- MEMORY FREEZE, PANIC, SWELL and changing the SCALE while notes ring: no more clicks either
+- Twenty loud notes stay clean: no saturation, the limiter turns them down smoothly
+- Letting go of the pedal after a lot of notes never leaves one hanging
 
 ## 1.7
 - MIDI Learn keeps the channel: the same CC on two channels can drive two controls (CH1 CC45 and CH2 CC45); CCs learned before still answer on every channel <!-- no-announce -->

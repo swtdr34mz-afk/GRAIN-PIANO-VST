@@ -206,7 +206,7 @@ static float key_rnd(int note, uint32_t salt)
 /* ------------------------------------------------------------------ the command queue (main loop -> render) --- */
 enum { CMD_ON, CMD_OFF, CMD_ALLOFF, CMD_PANIC, CMD_PRESS, CMD_TEMPO, CMD_MEM, CMD_SEQ, CMD_SEQCFG, CMD_KNOB, CMD_PEDAL };
 typedef struct { uint8_t t; uint16_t note; float pitch, vel; } cmd_t;
-#define QN 64u
+#define QN 1024u                       /* (plugin: the pedal up lets 128 keys go at once, a chord may press them all) */
 static cmd_t cq[QN];
 static volatile uint32_t cq_head, cq_tail;
 static gparams_t pbuf[2];
@@ -289,7 +289,18 @@ static struct {
     float level;
     uint32_t dl_w, rv_w;
     float dl_lpl, dl_lpr;
-    float rv_d[RV_NL], rv_g[RV_NL], rv_lp[RV_NL], rv_mph;
+    float rv_gs[RV_NL], rv_g[RV_NL], rv_lp[RV_NL], rv_mph;
+    float rs_a, rs_b, rs_x;             /* the room's size: now, the next one, how far it has faded over (no gliding: that
+                                         * would bend the pitch of the whole tail) */
+    float rv_wo[RV_NL];                 /* the lines' wander at the last chunk's end */
+    int rv_run;
+    float rv_in;                        /* the room opens: what goes in fades in (or it would start with a jump) */
+    float ul0, gl0, hm0, wd0, mt0;                     /* TUNING's second string, STRINGS' glass at the last chunk's end */
+    /* the knobs glide: q is what sounds, E.p where they stand; the ones at the end of the chain per sample */
+    gparams_t q;
+    int q_on;
+    float fenv, s_grg, s_wet, s_send, s_fb, s_ta, s_felt, s_pan, s_pump, s_txg;
+    uint8_t texnow;                     /* the texture sounding (another one: this one fades out first) */
     float rv_hpl, rv_hpr;
     float gain_s;
     uint32_t glimit, gcalm;             /* grains allowed now (g_shed lowers it, a calm second raises it again) */
@@ -301,6 +312,8 @@ static struct {
     /* the textures */
     float tx_lp[4], tx_vl[2], tx_hp[2], tx_svl[2], tx_svb[2], tx_ph, tx_ph2, tx_walk, tx_gust, tx_env[2];
     float dr_y1[4], dr_y2[4], dr_a1[4], dr_a2[4], dr_pl[4], dr_pr[4];   /* rain drops: four resonators */
+    float dr_x[4];                      /* a drop's push, still to come */
+    uint32_t dr_n[4];
     uint8_t dr_next;
     /* PULSE, the pressure's vibrato */
     float ext_bpm, pul_left, pump, vib_ph;
@@ -309,7 +322,7 @@ static struct {
     uint32_t mem_w, mem_fill;           /* where it writes, how much it holds */
     float mem_g, mem_gt, mem_pos, mem_next;
     uint8_t mem_frozen, mem_on;
-    struct { uint8_t on; float pos, step, ph, inc, pl, pr, gl, gr; } mg[G_NM];
+    struct { uint8_t on; float pos, step, ph, inc, pl, pr, gl, gr, tl, tr; } mg[G_NM];
 } E;
 static const float RV_BASE[RV_NL] = {1123.0f, 1381.0f, 1607.0f, 1949.0f, 2269.0f, 2617.0f, 3001.0f, 3433.0f};
 static const uint16_t RV_AP[2][4] = {{142u, 107u, 379u, 277u}, {151u, 113u, 397u, 263u}};
@@ -340,10 +353,15 @@ static struct {
     int sus;                            /* the sustain pedal */
     float lift;                         /* how far it lifts the dampers, 0..1 (half pedal) */
     uint32_t hrng;                      /* no two strikes the same: its own chance */
+    float rs_in;                        /* RESONANCE opens: what goes in fades in */
+    float rs_fs[RS_N];
+    float rs_o[RS_N], rs_os[RS_N];      /* each ringing string's level (it fades to be tuned anew), per sample */
     float rs_d[RS_N], rs_fb[RS_N], rs_lp[RS_N], rs_p[RS_N];
     uint32_t rs_w;
     struct { uint8_t on; dec_t d; float g, pan; } nz[NZ_N];   /* the dampers' and the pedal's sounds */
-    float bz[2][4], bb[6], bp[6], bk;   /* BODY: two biquads per side (low shelf, the box), their coefficients */
+    float bz[2][4], bb[6], bp[6], bk, bw;   /* BODY: two biquads per side (low shelf, the box), their coefficients */
+    float bbt[6], bpt[6], bbi[6], bpi[6], bwt, bwi;   /* where BODY's filters go, a sample's step */
+    uint32_t bi;
     float lev_env, lev_g;               /* the grains' level rider */
 } I;
 
@@ -396,6 +414,13 @@ static void instrument_chunk(const gparams_t *p)
             m = p->sbase - 24.0f + ((float)per * p->sper + p->sc[s]) * 0.01f;
             if (++s >= p->sn || s >= 13) { s = 0; per++; }
         } else m = 36.0f + (float)k;
+        if (I.rs_d[k] < 8.0f) I.rs_o[k] = 1.0f;     /* (the first time) */
+        else if (fm_fabsf(m - I.rs_p[k]) > 0.005f) {   /* another scale: this string fades, then it is tuned anew */
+            I.rs_o[k] = fm_maxf(0.0f, I.rs_o[k] - 0.05f);
+            if (p->reson <= 0.001f) I.rs_os[k] = 0.0f;
+            if (I.rs_os[k] > 0.0003f) continue;
+            zero(rs_buf[k], sizeof rs_buf[k]); I.rs_lp[k] = 0.0f; I.rs_o[k] = 0.0f;
+        } else I.rs_o[k] = fm_minf(1.0f, fm_maxf(0.0f, I.rs_o[k]) + 0.05f);
         I.rs_p[k] = m;
         I.rs_d[k] = fm_clampf(SR / (440.0f * fm_exp2f((m - 69.0f) * (1.0f / 12.0f))) - 1.0f, 8.0f, (float)RS_LEN - 4.0f);
     }
@@ -410,13 +435,21 @@ static void instrument_chunk(const gparams_t *p)
             if (fm_fabsf(d) < 0.3f) { open = 1.0f; break; }
         }
         target = fm_exp2f(-9.965784f * I.rs_d[k] / (SR * (0.06f + open * t60)));
-        I.rs_fb[k] += (target - I.rs_fb[k]) * 0.3f;
+        I.rs_fb[k] = target;            /* (glides per sample, rs_fs) */
     }
     if (p->body != I.bk) {              /* BODY: small = boxy, a thin bass, narrow; big = a deep, wide bass */
         float b = p->body;
+        const int fresh = I.bw <= 0.0f;     /* (the first time: at once) */
         I.bk = b;
-        bq_shelf(I.bb, 140.0f, (b - 0.5f) * 16.0f);
-        bq_peak(I.bp, 520.0f, 1.1f, fm_maxf(0.0f, 0.5f - b) * 12.0f);
+        bq_shelf(I.bbt, 140.0f, (b - 0.5f) * 16.0f);
+        bq_peak(I.bpt, 520.0f, 1.1f, fm_maxf(0.0f, 0.5f - b) * 12.0f);
+        I.bwt = fm_minf(1.0f, 0.55f + 0.9f * b);   /* (small: narrower) */
+        if (fresh) { for (i = 0; i < 5; i++) { I.bb[i] = I.bbt[i]; I.bp[i] = I.bpt[i]; } I.bw = I.bwt; }
+        else {                          /* the filters turn in lines through the chunk */
+            for (i = 0; i < 5; i++) { I.bbi[i] = (I.bbt[i] - I.bb[i]) * (1.0f / (float)CHUNK); I.bpi[i] = (I.bpt[i] - I.bp[i]) * (1.0f / (float)CHUNK); }
+            I.bwi = (I.bwt - I.bw) * (1.0f / (float)CHUNK);
+            I.bi = CHUNK;
+        }
     }
 }
 
@@ -430,17 +463,25 @@ static inline void instrument(const gparams_t *p, float *dl, float *dr)
         if (!I.nz[j].on) continue;
         dec_next2(&I.nz[j].d, &a, &b);
         if (I.nz[j].d.pos + 1u >= I.nz[j].d.len) I.nz[j].on = 0;
+        {                               /* (in and out softly: the recording's cut would tick) */
+            uint32_t left = I.nz[j].d.len - I.nz[j].d.pos, at = I.nz[j].d.pos;
+            float e = left < 512u ? (float)(left - 1u) * (1.0f / 512.0f) : at < 64u ? (float)at * (1.0f / 64.0f) : 1.0f;
+            a *= e; b *= e;
+        }
         l += a * I.nz[j].g * (0.8f - 0.3f * I.nz[j].pan);
         r += b * I.nz[j].g * (0.8f + 0.3f * I.nz[j].pan);
     }
-    if (p->body != 0.5f) {
+    {                                   /* (at 0.5 they pass it as it is) */
+        if (I.bi) { I.bi--; for (k = 0; k < 5; k++) { I.bb[k] += I.bbi[k]; I.bp[k] += I.bpi[k]; } I.bw += I.bwi;
+            if (!I.bi) { for (k = 0; k < 5; k++) { I.bb[k] = I.bbt[k]; I.bp[k] = I.bpt[k]; } I.bw = I.bwt; } }
         l = bq(I.bp, I.bz[0] + 2, bq(I.bb, I.bz[0], l));
         r = bq(I.bp, I.bz[1] + 2, bq(I.bb, I.bz[1], r));
-        w = fm_minf(1.0f, 0.55f + 0.9f * p->body);   /* (small: narrower) */
+        w = I.bw;
         if (w < 1.0f) { float mid = 0.5f * (l + r), side = 0.5f * (l - r) * w; l = mid + side; r = mid - side; }
     }
     if (p->reson > 0.001f) {            /* the strings ringing along */
-        x = (*dl + *dr) * 0.5f;
+        I.rs_in += (1.0f - I.rs_in) * 0.002f;
+        x = (*dl + *dr) * 0.5f * I.rs_in;
         for (k = 0; k < RS_N; k++) {
             float d = I.rs_d[k], fr, y;
             uint32_t ip = (uint32_t)d, a, b;
@@ -449,7 +490,9 @@ static inline void instrument(const gparams_t *p, float *dl, float *dr)
             b = (a + RS_LEN - 1u) & (RS_LEN - 1u);
             y = rs_buf[k][a] + (rs_buf[k][b] - rs_buf[k][a]) * fr;
             I.rs_lp[k] += 0.5f * (y - I.rs_lp[k]);
-            rs_buf[k][I.rs_w] = x * 0.04f + I.rs_lp[k] * I.rs_fb[k];
+            rs_buf[k][I.rs_w] = x * 0.04f + I.rs_lp[k] * (I.rs_fs[k] += (I.rs_fb[k] - I.rs_fs[k]) * 0.004f);
+            I.rs_os[k] += ((I.rs_o[k] > 0.0f ? I.rs_o[k] : 0.0f) - I.rs_os[k]) * 0.006f;
+            y *= I.rs_os[k];
             if (k & 1) rr += y; else rl += y;
         }
         I.rs_w = (I.rs_w + 1u) & (RS_LEN - 1u);
@@ -458,6 +501,7 @@ static inline void instrument(const gparams_t *p, float *dl, float *dr)
         l += rl + 0.25f * rr;
         r += rr + 0.25f * rl;
     }
+    else if (I.rs_in > 0.0f) { I.rs_in = 0.0f; zero(rs_buf, sizeof rs_buf); zero(I.rs_lp, sizeof I.rs_lp); }
     *dl = l; *dr = r;
 }
 
@@ -1132,7 +1176,7 @@ static void run_commands(void)
             for (i = 0; i < X_NG; i++) X.g[i].on = 0;
             for (i = 0; i < X_NQ; i++) X.q[i].on = 0;
             X.hn = 0; X.npc = 0; X.glow = 0.0f;
-            E.txf = 0.0f; E.dl_lpl = E.dl_lpr = E.tlpl = E.tlpr = E.rv_hpl = E.rv_hpr = E.lowz[0] = E.lowz[1] = 0.0f;
+            E.txf = E.s_txg = 0.0f; E.dl_lpl = E.dl_lpr = E.tlpl = E.tlpr = E.rv_hpl = E.rv_hpr = E.lowz[0] = E.lowz[1] = 0.0f;
             zero(E.rv_lp, sizeof E.rv_lp); zero(I.rs_lp, sizeof I.rs_lp); zero(I.bz, sizeof I.bz);
             for (i = 0; i < 4; i++) E.dr_y1[i] = E.dr_y2[i] = 0.0f;
             zero(dl_buf, sizeof dl_buf);
@@ -1300,7 +1344,7 @@ static void drop_strike(float c)        /* RAIN: a drop, somewhere */
     float a = (0.15f + 0.85f * rndu() * rndu()) * (0.6f + 0.4f * c), pan = rnd() * 0.9f;
     E.dr_a1[d] = 2.0f * r * fm_cosf(6.2831853f * f / SR);
     E.dr_a2[d] = -r * r;
-    E.dr_y1[d] += a;
+    E.dr_x[d] = a * (1.0f / 9.0f); E.dr_n[d] = 0u;      /* (over five samples: a drop, not a click) */
     E.dr_pl[d] = fm_sqrtf(0.5f * (1.0f - pan));
     E.dr_pr[d] = fm_sqrtf(0.5f * (1.0f + pan));
 }
@@ -1315,7 +1359,9 @@ static void texture(const gparams_t *p, float *l, float *r)
         ol = E.tx_lp[0] * (0.35f + 0.4f * c); orr = E.tx_lp[1] * (0.35f + 0.4f * c);
         if (rndu() < (3.0f + 70.0f * c * c) / SR) drop_strike(c);
         for (k = 0; k < 4; k++) {
+            static const float DR[5] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
             float y = E.dr_a1[k] * E.dr_y1[k] + E.dr_a2[k] * E.dr_y2[k];
+            if (E.dr_x[k] > 0.0f) { y += E.dr_x[k] * DR[E.dr_n[k]]; if (++E.dr_n[k] >= 5u) E.dr_x[k] = 0.0f; }
             E.dr_y2[k] = E.dr_y1[k]; E.dr_y1[k] = y;
             ol += y * E.dr_pl[k] * 0.22f; orr += y * E.dr_pr[k] * 0.22f;
         }
@@ -1375,13 +1421,35 @@ static void texture(const gparams_t *p, float *l, float *r)
     *l = ol; *r = orr;
 }
 
-/* straight up to 1, then rounded, never above 2: only a wild sum of everything ever gets there */
+/* straight up to 4, then rounded, never above 8: twenty loud notes stay clean, the processor's limiter takes them down as a
+ * whole (rounded at 1, their steep edges ticked) */
 static inline float out_soft(float x)
 {
     float a = fm_fabsf(x);
-    if (a <= 1.0f) return x;
-    a = 1.0f + fm_tanhf(a - 1.0f);
+    if (a <= 4.0f) return x;
+    a = 4.0f + 4.0f * fm_tanhf((a - 4.0f) * 0.25f);
     return x < 0.0f ? -a : a;
+}
+
+/* a chunk's step of every knob towards where it stands (about 12 ms); the lists and the rest as they are */
+static void glide_params(void)
+{
+    static const uint16_t AT[] = {
+#define GP_AT(x) (uint16_t)offsetof(gparams_t, x)
+        GP_AT(tone), GP_AT(mix), GP_AT(felt), GP_AT(delay), GP_AT(rmix), GP_AT(tlev),
+        GP_AT(lowg), GP_AT(mlev), GP_AT(ldepth), GP_AT(pump), GP_AT(wobble), GP_AT(pamt), GP_AT(treact),
+        GP_AT(tune), GP_AT(body), GP_AT(strings), GP_AT(hammer), GP_AT(reson)   /* (these five slower: they turn filters) */
+#undef GP_AT
+    };
+    gparams_t old = E.q;
+    uint32_t i;
+    E.q = E.p;
+    if (!E.q_on) { E.q_on = 1; return; }
+    for (i = 0; i < sizeof AT / sizeof AT[0]; i++) {
+        const float *a = (const float *)((const char *)&old + AT[i]);
+        float *b = (float *)((char *)&E.q + AT[i]), d = *b - *a;
+        if (fm_fabsf(d) > 0.0002f) *b = *a + (i + 5u < sizeof AT / sizeof AT[0] ? d * 0.06f : fm_clampf(d * 0.03f, -0.006f, 0.006f));
+    }
 }
 
 /* ------------------------------------------------------------------ the render --- */
@@ -1394,18 +1462,21 @@ void g_render(float *lr, uint32_t n, float gain)
     run_commands();
     if (E.glimit < G_NG && ++E.gcalm >= 344u) { E.glimit++; E.gcalm = 0; }   /* two calm seconds: one more */
     for (c0 = 0; c0 < n; c0 += CHUNK) {
-        const gparams_t *p = &E.p;
+        const gparams_t *p = &E.q;
         uint32_t cn = n - c0 < CHUNK ? n - c0 : CHUNK;
         float lfo, pmul, wob, size_s, dens_hz, gnorm, interval, dryg, grg, fc, atk_step, g_rel, scan_k;
-        float felt_atk, rsc, t60, lpan = 0.0f, send_d, fb_d, wet, rv_dd[RV_NL], ul, uk, hmr, wood, metal, glass;
+        float felt_atk, rsa, rsb, rsx, rsi, t60, lpan = 0.0f, send_d, fb_d, wet, rv_o[RV_NL], rv_oi[RV_NL], ul, hmr, wood, metal, glass;
         uint8_t live[G_NG];
+        float hk_c, hkn_c, men_c, gl_c;
         float vbl[CHUNK], vbr[CHUNK];   /* the dry piano of this chunk */
         float lbl[CHUNK], lbr[CHUNK];   /* the dry bass (LOW SPLIT) */
         int anyl = 0;
         int ng_live = 0, j;
         float act = 0.0f, txg, pumpg = 1.0f;
         int tick = 0, mem_rec = !E.mem_frozen;
+        const int first = !E.q_on;
         E.rev_born = 0;
+        glide_params();
         E.vib_ph += (float)cn * 5.5f / SR; if (E.vib_ph >= 1.0f) E.vib_ph -= 1.0f;
         seq_chunk(cn, E.ext_bpm > 20.0f ? E.ext_bpm : p->bpm);   /* the loop's notes for this chunk, before the voices */
         if (p->pulse != PULSE_OFF && p->pulse < NPULSE) {   /* PULSE: the beat (an outside clock's tempo wins) */
@@ -1452,11 +1523,17 @@ void g_render(float *lr, uint32_t n, float gain)
                         }
                     }
                     if (p->halo != HALO_OFF && p->halo < NHALO && rndu() < p->hamt) semis = rndu() < 0.5f ? 12.0f : 7.0f;
+                    /* a grain never reads over the seam between the newest and the oldest: it starts early enough, or is shorter */
+                    float stp = fm_exp2f(semis * (1.0f / 12.0f)), glen = msz * SR;
+                    if (glen * stp > span - 4.0f) glen = (span - 4.0f) / stp;
+                    if (at > span - 2.0f - glen * stp) at = span - 2.0f - glen * stp;
+                    if (at < 0.0f) at = 0.0f;
                     E.mg[f].pos = (float)((E.mem_w + MEM_N - E.mem_fill) % MEM_N) + at;
                     if (E.mg[f].pos >= (float)MEM_N) E.mg[f].pos -= (float)MEM_N;
-                    E.mg[f].step = fm_exp2f(semis * (1.0f / 12.0f));
+                    E.mg[f].step = stp;
                     E.mg[f].ph = 0.0f;
-                    E.mg[f].inc = 1.0f / (msz * SR);
+                    E.mg[f].inc = 1.0f / glen;
+                    E.mg[f].gl = E.mg[f].gr = -1.0f;    /* (its level at once: its window starts at 0) */
                     pan = rnd() * (0.3f + 0.6f * p->width);
                     E.mg[f].pr = fm_sqrtf(0.5f * (1.0f + pan));
                     E.mg[f].pl = fm_sqrtf(0.5f * (1.0f - pan));
@@ -1465,7 +1542,10 @@ void g_render(float *lr, uint32_t n, float gain)
             }
             {                           /* each grain's level this chunk: MEMORY's level, its fade */
                 float g = p->mlev * p->mlev * 1.6f * E.mem_g;
-                for (j = 0; j < G_NM; j++) { E.mg[j].gl = E.mg[j].pl * g; E.mg[j].gr = E.mg[j].pr * g; }
+                for (j = 0; j < G_NM; j++) {
+                    E.mg[j].tl = E.mg[j].pl * g; E.mg[j].tr = E.mg[j].pr * g;
+                    if (E.mg[j].gl < 0.0f) { E.mg[j].gl = E.mg[j].tl; E.mg[j].gr = E.mg[j].tr; }
+                }
             }
         }
         /* ---- per chunk: the LFO, the wobble, the filters, the envelopes, the grains' births */
@@ -1485,6 +1565,10 @@ void g_render(float *lr, uint32_t n, float gain)
         interval = dens_hz > 0.05f ? SR / dens_hz : 1e9f;
         dryg = fm_minf(1.0f, 2.0f * (1.0f - p->mix));
         grg = fm_minf(1.0f, 2.0f * p->mix) * (dens_hz > 0.05f ? 1.0f : 0.0f);
+        if (first) E.s_grg = grg;
+        E.s_grg += (grg - E.s_grg) * 0.06f;
+        if (grg <= 0.0f && E.s_grg < 0.0005f) E.s_grg = 0.0f;
+        grg = E.s_grg;
         fc = exp_range(p->tone, 450.0f, 18000.0f) * (1.0f - 0.82f * p->felt);
         if (p->ltarget == LFO_FILTER) fc *= fm_exp2f(lfo * p->ldepth * 2.0f);
         fc = fm_clampf(fc, 60.0f, 19000.0f);
@@ -1496,8 +1580,8 @@ void g_render(float *lr, uint32_t n, float gain)
         instrument_chunk(p);
         x_chunk(cn);
         {   /* INSTRUMENT, per chunk: the hammer's attack and knock, the metal's ping, the glass's ring fade */
-            float hk_c = chunk_coef(0.045f), hkn_c = chunk_coef(0.007f), men_c = chunk_coef(0.25f),
-                  gl_c = chunk_coef(1.4f + 2.0f * p->strings);
+            hk_c = chunk_coef(0.045f); hkn_c = chunk_coef(0.007f); men_c = chunk_coef(0.25f);
+            gl_c = chunk_coef(1.4f + 2.0f * p->strings);
             for (i = 0; i < G_NV; i++) {
                 voice_t *v = &E.v[i];
                 if (!v->on) continue;
@@ -1526,7 +1610,7 @@ void g_render(float *lr, uint32_t n, float gain)
             }
             if (v->dry_on && (v->dgt < 0.002f || v->denv < 0.0005f)) v->dry_on = 0;
             v->press += (v->ptarget - v->press) * 0.15f;
-            v->sw = p->press == PRESS_SWELL ? 1.0f + 1.5f * v->press * p->pamt : 1.0f;
+            v->sw += ((p->press == PRESS_SWELL ? 1.0f + 1.5f * v->press * p->pamt : 1.0f) - v->sw) * 0.06f;
             v->rate = fm_exp2f((v->m - (float)smp_e[v->e].root) * (1.0f / 12.0f)) * smp_ratio * pmul;
             if (p->press == PRESS_VIBRATO && v->press > 0.001f)   /* up to 40 cents, at 5.5 Hz */
                 v->rate *= fm_exp2f(fm_sin_turns(E.vib_ph) * v->press * p->pamt * (40.0f / 1200.0f));
@@ -1568,35 +1652,58 @@ void g_render(float *lr, uint32_t n, float gain)
                 g->gtr = k * g->pr;
                 live[ng_live++] = (uint8_t)i;
             }
-        rsc = 0.35f + 1.25f * p->rsize;
+        /* the room's size: turned, the old and the new room fade into each other (40 ms), then on to where the knob is by now */
+        {
+            float to = 0.35f + 1.25f * p->rsize;
+            if (E.rs_a <= 0.0f) E.rs_a = E.rs_b = to;
+            if (E.rs_x >= 1.0f) { E.rs_a = E.rs_b; E.rs_x = 0.0f; }
+            if (E.rs_x <= 0.0f && fm_fabsf(to - E.rs_a) > 0.004f) { E.rs_b = to; E.rs_x = 1e-6f; }
+            rsa = E.rs_a; rsb = E.rs_b; rsx = E.rs_x; rsi = 0.0f;
+            if (E.rs_x > 0.0f) {
+                E.rs_x = fm_minf(1.0f, E.rs_x + (float)cn / (0.04f * SR));
+                rsi = (E.rs_x - rsx) / (float)cn;
+            }
+        }
         t60 = 0.6f + fm_powf(p->rsize, 1.5f) * 14.0f;
         for (i = 0; i < RV_NL; i++) {
-            float target = RV_BASE[i] * rsc;
-            E.rv_d[i] += (target - E.rv_d[i]) * 0.02f;   /* the size glides (turning it bends the room a little) */
-            if (E.rv_d[i] < 100.0f) E.rv_d[i] = target;
-            E.rv_g[i] = fm_exp2f(-9.965784f * E.rv_d[i] / (SR * t60));
+            float g = fm_exp2f(-9.965784f * RV_BASE[i] * (rsa + (rsb - rsa) * E.rs_x) / (SR * t60));
+            E.rv_g[i] = g;
+            if (first) E.rv_gs[i] = g;
         }
         E.rv_mph += (float)cn * 0.6f / SR; if (E.rv_mph >= 1.0f) E.rv_mph -= 1.0f;
-        for (i = 0; i < RV_NL; i++)     /* the lines' slow wander (no metallic ring), per chunk */
-            rv_dd[i] = E.rv_d[i] + (i & 1 ? 4.0f : -4.0f) * fm_sin_turns(E.rv_mph + 0.125f * (float)i) + 6.0f;
+        for (i = 0; i < RV_NL; i++) {   /* the lines' slow wander (no metallic ring), a line through the chunk */
+            float o = (i & 1 ? 4.0f : -4.0f) * fm_sin_turns(E.rv_mph + 0.125f * (float)i) + 6.0f;
+            rv_o[i] = first ? o : E.rv_wo[i];
+            rv_oi[i] = (o - rv_o[i]) / (float)cn;
+            E.rv_wo[i] = o;
+        }
         {                               /* each texture levelled: at LEVEL 100 about as loud as the piano */
             static const float TG[NTEX] = {0.0f, 2.3f, 3.5f, 5.0f, 3.0f, 2.0f, 6.0f};
-            txg = p->tex != TEX_OFF && p->tex < NTEX ?
+            if (E.texnow != p->tex && E.s_txg < 0.0005f) E.texnow = p->tex;
+            E.q.tex = E.texnow;
+            txg = E.texnow == E.p.tex && p->tex != TEX_OFF && p->tex < NTEX ?
                   p->tlev * fm_sqrtf(p->tlev) * 0.6f * TG[p->tex] * (1.0f - p->treact + p->treact * E.act) : 0.0f;
         }
         /* the texture comes with the playing and goes after it (3 s): no rain without an end */
         if (act > 0.03f || S.play) E.txf = fm_minf(1.0f, E.txf + (float)cn / (0.25f * SR));
         else E.txf = fm_maxf(0.0f, E.txf - (float)cn / (3.0f * SR));
         txg *= E.txf * E.txf;
-        if (txg > 0.0f) texture_chunk(p, cn);
+        if (txg > 0.0f || E.s_txg > 0.0f) texture_chunk(p, cn);
         send_d = p->delay * 0.8f;
-        ul = 0.6f * p->tune; uk = 1.0f / (1.0f + 0.5f * ul);
+        ul = 0.6f * p->tune;
         hmr = p->hammer;
         wood = fm_clampf((p->hammer - 0.3f) * 2.0f, 0.0f, 1.0f) * (p->hammer < 0.85f ? 1.0f : (1.0f - p->hammer) * 6.67f);
         metal = fm_clampf((p->hammer - 0.6f) * 2.5f, 0.0f, 1.0f);
         glass = fm_clampf((p->strings - 0.5f) * 2.0f, 0.0f, 1.0f);
         fb_d = 0.2f + 0.55f * p->delay;
         wet = p->rmix;
+        if (first) { E.ul0 = ul; E.gl0 = glass; E.hm0 = hmr; E.wd0 = wood; E.mt0 = metal; E.s_wet = wet; E.s_send = send_d; E.s_fb = fb_d; E.s_ta = E.ta; E.s_felt = p->felt; E.s_pump = 1.0f; }
+        if (wet > 0.001f || E.s_wet > 0.001f) E.rv_run = 1;
+        else if (E.rv_run) {            /* the room shut: emptied, or its old tail would jump out when it opens */
+            E.rv_run = 0; E.rv_in = 0.0f;
+            zero(rv_line, sizeof rv_line); zero(rv_pre, sizeof rv_pre); zero(rv_ap, sizeof rv_ap); zero(E.rv_lp, sizeof E.rv_lp);
+            E.rv_hpl = E.rv_hpr = 0.0f;
+        }
         /* ---- the dry piano, a voice at a time */
         for (s = 0; s < cn; s++) vbl[s] = vbr[s] = lbl[s] = lbr[s] = 0.0f;
         for (i = 0; i < G_NV; i++) {
@@ -1612,9 +1719,17 @@ void g_render(float *lr, uint32_t n, float gain)
             gv = (gv - gs) / (float)cn;     /* a line from chunk to chunk: no steps */
             rk = v->dmp > 0.002f ? 1.0f - fm_expf(-6.2831853f * exp_range(v->dmp, 16000.0f, 900.0f) / SR) : 1.0f;
             {
+                const float uln = ul, uls = (uln - E.ul0) / (float)cn, gls = (glass - E.gl0) / (float)cn;   /* (lines too) */
+                float ul = E.ul0, uk, glass = E.gl0;
+                /* the hammer's and the strings' colours, lines as well: from the last chunk's values to this one's */
+                const float ci = 1.0f / (float)cn, hrs = (hmr - E.hm0) * ci, wds = (wood - E.wd0) * ci, mts = (metal - E.mt0) * ci;
+                float hmr = E.hm0, wood = E.wd0, metal = E.mt0, hk = v->hk / hk_c, hkn = v->hkn / hkn_c, menv = v->menv / men_c, genv2 = v->genv2 / gl_c;
+                const float hks = (v->hk - hk) * ci, hns = (v->hkn - hkn) * ci, mes = (v->menv - menv) * ci, ges = (v->genv2 - genv2) * ci;
                 const float pl = 0.7f - 0.15f * v->pan, pr = 0.7f + 0.15f * v->pan;
                 for (s = 0; s < cn; s++) {
                     float ol, orr;
+                    ul += uls; glass += gls; hmr += hrs; wood += wds; metal += mts; hk += hks; hkn += hns; menv += mes; genv2 += ges;
+                    uk = 1.0f / (1.0f + 0.5f * ul);
                     v->dfrac += v->rate;
                     while (v->dfrac >= 1.0f) {
                         v->dfrac -= 1.0f;
@@ -1639,28 +1754,28 @@ void g_render(float *lr, uint32_t n, float gain)
                     v->vlp += v->va * (ol - v->vlp);
                     v->vlpr += v->va * (orr - v->vlpr);
                     ol = v->vlp; orr = v->vlpr;
+                    v->hhp += 0.19f * (ol - v->hhp); v->hhpr += 0.19f * (orr - v->hhpr);
                     if (hmr > 0.0f) {       /* HAMMER: harder (a brighter strike), wood (a knock), metal (a ping, in octaves) */
-                        float hb = hmr * 1.8f * v->hk;
-                        v->hhp += 0.19f * (ol - v->hhp); v->hhpr += 0.19f * (orr - v->hhpr);
+                        float hb = hmr * 1.8f * hk;
                         ol += (ol - v->hhp) * hb; orr += (orr - v->hhpr) * hb;
-                        if (wood > 0.0f && v->hkn > 0.003f) {
+                        if (wood > 0.0f && hkn > 0.0003f) {
                             float nz;
                             v->knk += 0.35f * (rnd() - v->knk);
-                            nz = v->knk * v->hkn * wood * 0.5f;
+                            nz = v->knk * hkn * wood * 0.5f;
                             ol += nz; orr += nz;
                         }
-                        if (metal > 0.0f && v->menv > 0.002f) {
+                        if (metal > 0.0f && menv > 0.0002f) {
                             float pg;
                             v->mph += v->gf * 4.0f; if (v->mph >= 1.0f) v->mph -= 1.0f;
-                            pg = (fm_sin_turns(v->mph) + 0.45f * fm_sin_turns(v->mph * 2.0f)) * v->menv * metal * 0.16f;
+                            pg = (fm_sin_turns(v->mph) + 0.45f * fm_sin_turns(v->mph * 2.0f)) * menv * metal * 0.16f;
                             ol += pg; orr += pg;
                         }
                     }
-                    if (glass > 0.0f && v->genv2 > 0.002f) {   /* STRINGS, glass: partials an octave and two up, ringing */
+                    if (glass > 0.0f && genv2 > 0.0002f) {   /* STRINGS, glass: partials an octave and two up, ringing */
                         float gp;
                         v->gph1 += v->gf * 2.0f; if (v->gph1 >= 1.0f) v->gph1 -= 1.0f;
                         v->gph2 += v->gf * 4.0f * 1.0023f; if (v->gph2 >= 1.0f) v->gph2 -= 1.0f;
-                        gp = (0.6f * fm_sin_turns(v->gph1) + 0.4f * fm_sin_turns(v->gph2)) * v->genv2 * glass * 0.2f;
+                        gp = (0.6f * fm_sin_turns(v->gph1) + 0.4f * fm_sin_turns(v->gph2)) * genv2 * glass * 0.2f;
                         ol += gp; orr += gp;
                     }
                     v->rlp += rk * (ol - v->rlp); v->rlpr += rk * (orr - v->rlpr);   /* the damper's felt */
@@ -1670,10 +1785,14 @@ void g_render(float *lr, uint32_t n, float gain)
                 }
             }
         }
+        E.ul0 = ul; E.gl0 = glass; E.hm0 = hmr; E.wd0 = wood; E.mt0 = metal;
         /* ---- per sample */
         for (s = 0; s < cn; s++) {
             float L = 0.0f, R = 0.0f;
             float dL = vbl[s], dR = vbr[s];
+            E.s_wet += (wet - E.s_wet) * 0.004f; E.s_send += (send_d - E.s_send) * 0.004f; E.s_fb += (fb_d - E.s_fb) * 0.004f;
+            E.s_ta += (E.ta - E.s_ta) * 0.004f; E.s_felt += (p->felt - E.s_felt) * 0.004f; E.s_pan += (lpan - E.s_pan) * 0.004f;
+            E.s_pump += (pumpg - E.s_pump) * 0.006f; E.s_txg += (txg - E.s_txg) * 0.004f;
             instrument(p, &dL, &dR);    /* BODY, the strings ringing along, the dampers' sounds */
             L += dL; R += dR;
             {
@@ -1717,6 +1836,7 @@ void g_render(float *lr, uint32_t n, float gain)
                     if (!E.mg[j].on) continue;
                     E.mg[j].ph += E.mg[j].inc;
                     if (E.mg[j].ph >= 1.0f) { E.mg[j].on = 0; continue; }
+                    E.mg[j].gl += (E.mg[j].tl - E.mg[j].gl) * 0.004f; E.mg[j].gr += (E.mg[j].tr - E.mg[j].gr) * 0.004f;
                     E.mg[j].pos += E.mg[j].step;
                     if (E.mg[j].pos >= (float)MEM_N) E.mg[j].pos -= (float)MEM_N;
                     i0 = (int32_t)E.mg[j].pos;
@@ -1727,26 +1847,28 @@ void g_render(float *lr, uint32_t n, float gain)
                     R += (mem_buf[1][i0] + (mem_buf[1][i1] - mem_buf[1][i0]) * fr) * w * E.mg[j].gr;
                 }
             }
-            if (pumpg < 1.0f) { L *= pumpg; R *= pumpg; }
-            if (lpan != 0.0f) { float l = L, r = R; L = l * (1.0f - lpan * 0.8f); R = r * (1.0f + lpan * 0.8f); }
+            L *= E.s_pump * (1.0f - E.s_pan * 0.8f); R *= E.s_pump * (1.0f + E.s_pan * 0.8f);
             /* the tone */
-            E.tlpl += E.ta * (L - E.tlpl);
-            E.tlpr += E.ta * (R - E.tlpr);
+            E.tlpl += E.s_ta * (L - E.tlpl);
+            E.tlpr += E.s_ta * (R - E.tlpr);
             L = E.tlpl; R = E.tlpr;
-            if (p->felt > 0.0f) {       /* felt: a little warmth (soft saturation) */
-                float k = 1.0f + 2.0f * p->felt;
-                L += p->felt * (fm_tanhf(L * k) / k - L) * 0.6f;
-                R += p->felt * (fm_tanhf(R * k) / k - R) * 0.6f;
+            if (E.s_felt > 0.0001f) {   /* felt: a little warmth (soft saturation) */
+                float fa = fm_maxf(fm_fabsf(L), fm_fabsf(R)), k;
+                E.fenv += (fa - E.fenv) * (fa > E.fenv ? 0.01f : 0.0001f);
+                k = 1.6f * E.fenv; k *= k;
+                k = (1.0f + 2.0f * E.s_felt) / fm_sqrtf(fm_sqrtf(1.0f + k * k));   /* (many notes: warm, never driven hard) */
+                L += E.s_felt * (fm_tanhf(L * k) / k - L) * 0.6f;
+                R += E.s_felt * (fm_tanhf(R * k) / k - R) * 0.6f;
             }
-            if (txg > 0.0f) {           /* the texture, beside the piano (into the delay and the room too) */
+            if (txg > 0.0f || E.s_txg > 0.0001f) {   /* the texture, beside the piano (into the delay and the room too) */
                 float tl, tr;
                 texture(p, &tl, &tr);
-                L += tl * txg;
-                R += tr * txg;
+                L += tl * E.s_txg;
+                R += tr * E.s_txg;
             }
             /* the ping-pong delay */
             {
-                float dlo, dro, in = (L + R) * 0.5f * send_d;
+                float dlo, dro, in = (L + R) * 0.5f * E.s_send;
                 uint32_t rl = E.dl_w + DL_N - DL_L, rr = E.dl_w + DL_N - DL_R;
                 if (rl >= DL_N) rl -= DL_N;
                 if (rr >= DL_N) rr -= DL_N;
@@ -1754,23 +1876,29 @@ void g_render(float *lr, uint32_t n, float gain)
                 dro = dl_buf[1][rr];
                 E.dl_lpl += 0.35f * (dro - E.dl_lpl);   /* each repeat darker */
                 E.dl_lpr += 0.35f * (dlo - E.dl_lpr);
-                dl_buf[0][E.dl_w] = fm_clampf(in + fb_d * E.dl_lpl, -2.0f, 2.0f);
-                dl_buf[1][E.dl_w] = fm_clampf(fb_d * E.dl_lpr, -2.0f, 2.0f);
+                dl_buf[0][E.dl_w] = fm_clampf(in + E.s_fb * E.dl_lpl, -8.0f, 8.0f);
+                dl_buf[1][E.dl_w] = fm_clampf(E.s_fb * E.dl_lpr, -8.0f, 8.0f);
                 if (++E.dl_w >= DL_N) E.dl_w = 0u;
                 L += dlo * 0.85f;
                 R += dro * 0.85f;
             }
             /* the reverb: the first echoes off the walls, four diffusers each side, then eight lines in a Hadamard mix,
              * damped, its size and decay from ROOM */
-            if (wet > 0.001f) {
+            if (E.rv_run) {
                 float y[RV_NL], in[2], er[2] = {0.0f, 0.0f}, ol, orr;
                 int k, c;
-                rv_pre[0][E.rv_w & (RV_PRE - 1u)] = L; rv_pre[1][E.rv_w & (RV_PRE - 1u)] = R;
+                E.rv_in += (1.0f - E.rv_in) * 0.002f;
+                rv_pre[0][E.rv_w & (RV_PRE - 1u)] = L * E.rv_in; rv_pre[1][E.rv_w & (RV_PRE - 1u)] = R * E.rv_in;
                 for (c = 0; c < 2; c++) {
                     float x;
-                    for (k = 0; k < 6; k++)     /* (each wall sends some of the other side) */
-                        er[c] += RV_EG[k] * rv_pre[k & 1 ? 1 - c : c][(E.rv_w - (uint32_t)(RV_ET[c][k] * rsc)) & (RV_PRE - 1u)];
-                    x = rv_pre[c][(E.rv_w - (uint32_t)(260.0f * rsc)) & (RV_PRE - 1u)];
+                    for (k = 0; k < 6; k++) {   /* (each wall sends some of the other side) */
+                        const float *b = rv_pre[k & 1 ? 1 - c : c];
+                        float e = b[(E.rv_w - (uint32_t)(RV_ET[c][k] * rsa)) & (RV_PRE - 1u)];
+                        if (rsx > 0.0f) e += (b[(E.rv_w - (uint32_t)(RV_ET[c][k] * rsb)) & (RV_PRE - 1u)] - e) * rsx;
+                        er[c] += RV_EG[k] * e;
+                    }
+                    x = rv_pre[c][(E.rv_w - (uint32_t)(260.0f * rsa)) & (RV_PRE - 1u)];
+                    if (rsx > 0.0f) x += (rv_pre[c][(E.rv_w - (uint32_t)(260.0f * rsb)) & (RV_PRE - 1u)] - x) * rsx;
                     for (k = 0; k < 4; k++) {
                         float *b = rv_ap[c][k], g = k < 2 ? 0.70f : 0.60f, q = b[(E.rv_w - RV_AP[c][k]) & 1023u], u = x - g * q;
                         b[E.rv_w & 1023u] = u;
@@ -1779,7 +1907,9 @@ void g_render(float *lr, uint32_t n, float gain)
                     in[c] = x * 0.18f;
                 }
                 for (k = 0; k < RV_NL; k++) {
-                    y[k] = rd_line(rv_line[k], E.rv_w, rv_dd[k]);
+                    rv_o[k] += rv_oi[k];
+                    y[k] = rd_line(rv_line[k], E.rv_w, RV_BASE[k] * rsa + rv_o[k]);
+                    if (rsx > 0.0f) y[k] += (rd_line(rv_line[k], E.rv_w, RV_BASE[k] * rsb + rv_o[k]) - y[k]) * rsx;
                     E.rv_lp[k] += 0.55f * (y[k] - E.rv_lp[k]);
                     y[k] = E.rv_lp[k];
                 }
@@ -1789,15 +1919,16 @@ void g_render(float *lr, uint32_t n, float gain)
                     for (k = 0; k < RV_NL; k++)
                         if (!(k & c)) { float a = y[k], b = y[k | c]; y[k] = a + b; y[k | c] = a - b; }
                 for (k = 0; k < RV_NL; k++)
-                    rv_line[k][E.rv_w & (RV_MAXL - 1u)] = y[k] * 0.35355339f * E.rv_g[k] + (k & 2 ? -in[k & 1] : in[k & 1]);
+                    rv_line[k][E.rv_w & (RV_MAXL - 1u)] = y[k] * 0.35355339f * (E.rv_gs[k] += (E.rv_g[k] - E.rv_gs[k]) * 0.003f) + (k & 2 ? -in[k & 1] : in[k & 1]);
                 E.rv_w++;
+                rsx += rsi;
                 E.rv_hpl += 0.004f * (ol - E.rv_hpl); ol -= E.rv_hpl;   /* no rumble */
                 E.rv_hpr += 0.004f * (orr - E.rv_hpr); orr -= E.rv_hpr;
-                L = L * (1.0f - 0.45f * wet) + ol * wet * 1.6f;
-                R = R * (1.0f - 0.45f * wet) + orr * wet * 1.6f;
+                L = L * (1.0f - 0.45f * E.s_wet) + ol * E.s_wet * 1.6f;
+                R = R * (1.0f - 0.45f * E.s_wet) + orr * E.s_wet * 1.6f;
             }
             if (anyl || fm_fabsf(E.lowz[0]) + fm_fabsf(E.lowz[1]) > 1e-6f) {   /* LOW SPLIT, dry: past the delay and the room */
-                E.lowz[0] += E.ta * (lbl[s] - E.lowz[0]); E.lowz[1] += E.ta * (lbr[s] - E.lowz[1]);
+                E.lowz[0] += E.s_ta * (lbl[s] - E.lowz[0]); E.lowz[1] += E.s_ta * (lbr[s] - E.lowz[1]);
                 L += E.lowz[0]; R += E.lowz[1];
             }
             /* out: a soft limit, then MASTER */
