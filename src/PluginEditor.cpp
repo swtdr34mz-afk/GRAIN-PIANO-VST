@@ -389,7 +389,7 @@ void Cloud::step()
         if (lv < 0.02f) continue;
         const juce::uint32 hs = hashU((juce::uint32)i * 977u + v.gvoice[i] * 31u);
         const float x = 16.0f + (W - 32.0f) * (float)v.gpos[i] / 255.0f;
-        const float lane = ((float)v.gvoice[i] - 3.5f) / 4.0f;
+        const float lane = ((float)(v.gvoice[i] & 7) - 3.5f) / 4.0f;
         const float y = mid + band * (0.55f * lane + 0.35f * (hashF(hs) - 0.5f));
         /* the grain's light into the glow (a soft dab) */
         const int cx = (int)(x * 0.5f), cy = (int)(y * 0.5f);

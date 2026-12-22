@@ -17,6 +17,7 @@
 #include "grain.h"
 #include "fastmath.h"
 #include "plat.h"
+#include "SincRead.h"
 /* the loop's MIDI clock out (the FM-1 sends it on USB): the plugin sends none */
 inline void plat_midi_send(uint32_t, uint32_t) {}
 

@@ -70,7 +70,11 @@ void GpProcessor::prepareToPlay(double sampleRate, int)
     rs.prepare(sampleRate, 2);
     rendered = 0;
     pos = (double)LAT;
-    setLatencySamples(juce::roundToInt((LAT + ba::Resampler::HALF) * sampleRate / ER));
+    laN = juce::jmax(16, juce::roundToInt(0.0015 * sampleRate));
+    laL.assign((size_t)laN, 0.0f); laR.assign((size_t)laN, 0.0f); laG.assign((size_t)laN, 1.0f);
+    laQ.assign((size_t)laN + 2, {});
+    laQh = laQt = 0; laAt = 0; laT = 0; laSum = (double)laN;
+    setLatencySamples(juce::roundToInt((LAT + ba::Resampler::HALF) * sampleRate / ER) + laN - 1);
     limGain = 1.0f;
 }
 
@@ -275,10 +279,10 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
         else if (msg.isChannelPressure()) {
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on) eng->g_press(n, (float)msg.getChannelPressureValue() / 127.0f);
-        } else if (msg.isSustainPedalOn()) { sustain = true; eng->g_pedal(1); }
-        else if (msg.isSustainPedalOff()) {
+        } else if (msg.isSustainPedalOn()) { sustain = true; eng->g_pedal_pos((float)msg.getControllerValue() / 127.0f); }
+        else if (msg.isSustainPedalOff()) {      /* (a pedal that sends its way: half down, the dampers just touch) */
             sustain = false;
-            eng->g_pedal(0);
+            eng->g_pedal_pos((float)msg.getControllerValue() / 127.0f);
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on && held[(size_t)n].sustained) { held[(size_t)n] = Held{}; eng->g_note_off(n); }
         } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
@@ -292,7 +296,7 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
     renderTo(at(N) + ba::Resampler::HALF + 2);
 
     /* read at the host's rate; the output's guard: no DC, no shrill highs too loud, never above -3 dBFS */
-    const float rel = 1.0f - std::exp(-1.0f / (0.08f * (float)fs));
+    const float rel = 1.0f - std::exp(-1.0f / (0.12f * (float)fs));
     const float hfK = 1.0f - std::exp(-2.0f * juce::MathConstants<float>::pi * 5000.0f / (float)fs);
     const float hfAtt = 1.0f - std::exp(-1.0f / (0.001f * (float)fs)), hfRel = 1.0f - std::exp(-1.0f / (0.15f * (float)fs));
     const float dcR = 1.0f - (float)(2.0 * juce::MathConstants<double>::pi * 5.0 / fs);
@@ -317,12 +321,30 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
         }
         const float a = juce::jmax(std::abs(x[0]), std::abs(x[1]));
         const float want = a > CEIL ? CEIL / a : 1.0f;
-        limGain = want < limGain ? want : limGain + (want - limGain) * rel;
-        x[0] *= limGain;
-        x[1] *= limGain;
+        {
+            const size_t cap = laQ.size();
+            while (laQh != laQt && laQ[(laQt + cap - 1) % cap].first >= want) laQt = (laQt + cap - 1) % cap;
+            laQ[laQt] = { want, laT };
+            laQt = (laQt + 1) % cap;
+            while (laQ[laQh].second <= laT - laN) laQh = (laQh + 1) % cap;
+            const float low = laQ[laQh].first;
+            limGain = low < limGain ? low : limGain + (low - limGain) * rel;
+            laSum += (double)limGain - (double)laG[(size_t)laAt];
+            laG[(size_t)laAt] = limGain;
+            laL[(size_t)laAt] = x[0]; laR[(size_t)laAt] = x[1];
+            if (++laAt == laN) {        /* (the sum afresh each round: no drift) */
+                laAt = 0;
+                laSum = 0.0;
+                for (float g : laG) laSum += g;
+            }
+            ++laT;
+            const float g = (float)(laSum / laN);   /* the oldest in the window comes out now */
+            x[0] = juce::jlimit(-CEIL, CEIL, laL[(size_t)laAt] * g);
+            x[1] = juce::jlimit(-CEIL, CEIL, laR[(size_t)laAt] * g);
+        }
         if (outR) { outL[i] = x[0]; outR[i] = x[1]; }
         else outL[i] = 0.5f * (x[0] + x[1]);
-        pk = juce::jmax(pk, a * limGain);
+        pk = juce::jmax(pk, a);
         pos += r;
     }
     for (int c = 2; c < buffer.getNumChannels(); ++c) buffer.clear(c, 0, N);

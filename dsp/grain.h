@@ -10,9 +10,9 @@
 #include <stdint.h>
 
 #define G_SR 44100.0f
-#define G_NV 32                         /* voices (notes at once; the FM-1 has 8) */
-#define G_NREV 8                        /* grains played backwards at once (each a RAM buffer) */
-#define G_NG 64                         /* grains at once at most, shared by the voices (CLOUD at 16: 63 % CPU) */
+#define G_NV 64                         /* voices (notes at once; the FM-1 has 8) */
+#define G_NREV 8                        /* grains played backwards at once */
+#define G_NG 128                        /* grains at once at most, shared by the voices (CLOUD at 16: 63 % CPU) */
 
 enum { LFO_POS, LFO_PITCH, LFO_FILTER, LFO_PAN, NLFO_TARGET };
 enum { HALO_OFF, HALO_OCT, HALO_FIFTH, HALO_OCT5, HALO_MAJ, HALO_MIN, HALO_SUS, HALO_MAJ9, NHALO };
@@ -73,6 +73,7 @@ uint32_t g_seq_fired(void);             /* notes the loop has played back since 
 void g_all_off(void);                   /* every note released (they fade) */
 void g_panic(void);                     /* silence now */
 void g_pedal(int down);                 /* (plugin) the sustain pedal: the strings ring along, its sound */
+void g_pedal_pos(float x);              /* the same with its way, 0..1: half a pedal lifts the dampers half */
 void g_render(float *lr, uint32_t n, float gain);   /* (the plugin: floats, -1..1 at gain 1) */
 void g_shed(void);                      /* the render ran late: fewer grains for a while (audio interrupt) */
 

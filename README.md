@@ -4,7 +4,7 @@ A granular grand piano: the Salamander Grand Piano read in grains, as a cloud of
 [GRAIN PIANO](https://github.com/swtdr34mz-afk/GRAIN_PIANO) as a plugin (VST3, AU, LV2) and a standalone app, with the very
 same sound engine.
 
-- 8 voices, up to 24 grains at once, grains backwards (REVERSE), HALO intervals, stereo WIDTH
+- 64 voices, up to 128 grains at once, grains backwards (REVERSE), HALO intervals, stereo WIDTH
 - 8 presets, each with two macros that bring it to life
 - TEXTURE (rain, vinyl, tape, wind, sea, room), PULSE to the DAW's tempo, MEMORY (the last seconds played as a cloud)
 - 15 scales, microtonal ones too, SNAP / WHITE / ALL key layouts, a low SPLIT

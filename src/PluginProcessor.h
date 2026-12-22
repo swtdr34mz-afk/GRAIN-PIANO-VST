@@ -114,6 +114,14 @@ private:
     std::atomic<int> loopReq{0}, previewReq{-1};
     int previewOn = -1, previewLeft = 0;
     int64_t quietSamples = 0;
+    /* the limiter that looks ahead (1.5 ms): the lowest gain needed in the window (a deque), let go slowly, then
+     * averaged over the window: it is down before the peak comes, without a corner */
+    int laN = 64, laAt = 0;
+    std::vector<float> laL, laR, laG;
+    std::vector<std::pair<float, int64_t>> laQ;
+    size_t laQh = 0, laQt = 0;
+    int64_t laT = 0;
+    double laSum = 0.0;
     float limGain = 1.0f, dcX[2] = {}, dcY[2] = {};
     float hfLp[2] = {}, hfEnv = 0.0f, hfGain = 1.0f;
     float vol = 1.0f;

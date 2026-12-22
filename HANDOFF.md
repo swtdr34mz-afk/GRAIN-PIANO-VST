@@ -20,6 +20,12 @@
   the presets' two macros (GpTables MACRO, pseudo knobs K_PRISM ..). Knows the held chord (x_chord), 32 notes of history.
   Demos: GP_PHRASE=1 GP_SET=macro_1=100 gp_render out.wav <prog> 18.
 
+- Engine rework (branch engine-64, for 1.5): 64 voices / 128 grains, the quietest gives way (voice_loud), never the lowest note;
+  dsp/SincRead.h (16-tap sinc, smp_at) for piano, unison, grains and listening grains; the dry piano rendered a voice at a time
+  with gain lines; stereo grains, HALO grains read a recording half the way up; MEMORY float stereo; reverb: echoes, 4 diffusers
+  a side, 8 lines; float delay; dampers by pitch + dulling (dmp/rlp), half pedal (g_pedal_pos, I.lift), kill 3 = struck again
+  under the pedal; no tanh at the output (out_soft above 1), look-ahead limiter in PluginProcessor.cpp (1.5 ms, in the latency).
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.
