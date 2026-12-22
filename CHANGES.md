@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.9
 - Clear bass runs: the dampers stop the low strings quickly, the presets' ringing on is for the notes above C3, and the grains of low notes are shorter and quieter
 - No bass in the reverb and the delay any more (a low cut at 160 Hz)
 
