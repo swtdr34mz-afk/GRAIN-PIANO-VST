@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.6
 - PANIC button: silences every note, grain, the room and the texture at once, and your sound stays as it is. The DAW's own "all sound off" does the same
 - Rain, sea, tape and the other textures now fade out a few seconds after you stop playing. Before, they never ended
 - The presets have less ambience: shorter tails and less reverb on CLOUD, AURORA, MIDNIGHT RAIN, DREAMCORE, UNDERWATER and STARDUST
