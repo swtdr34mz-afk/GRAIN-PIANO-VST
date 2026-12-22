@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.5
 - 64 voices instead of 32: with the sustain pedal down notes no longer disappear. If all 64 are in use, the quietest note fades out first, and the lowest note always stays
 - A new sound engine: every string is read with a 16-point sinc filter instead of straight lines, so the highs are clearer and free of mirror tones
 - The grains are stereo now, up to 128 at once, and MEMORY keeps what you played in full quality
