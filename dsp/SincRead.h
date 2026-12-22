@@ -5,6 +5,7 @@
  * One table for every instance, made once. SSE2, NEON, or plain C. */
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>

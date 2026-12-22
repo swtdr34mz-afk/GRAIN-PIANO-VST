@@ -29,6 +29,10 @@
 - PANIC (proc.panic(), CC 120: fade 8 ms, g_panic, silence, on), the texture's gate E.txf, shorter presets; LOW SPLIT in the engine's
   note_on (LOW_BASS, LOW_DRY past delay and room; params X_LOW, X_LPOINT 48, X_LLEV), page SPLIT.
 
+- Knobs glide (glide_params: E.q is what sounds, E.p where they stand; the end of the chain per sample, s_*); the room's size
+  crossfades between two sets of taps (rs_a, rs_b, rs_x). The crackle test (gp_ui_test, a cross-section; everything: GP_STRESS=0 and =1,
+  10 minutes each; one case: GP_CRACKLE="preset,many,rate,name") must stay at 0. Anything a knob moves needs a line or a glide per sample.
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.

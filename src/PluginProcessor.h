@@ -125,10 +125,12 @@ private:
     std::vector<std::pair<float, int64_t>> laQ;
     size_t laQh = 0, laQt = 0;
     int64_t laT = 0;
-    double laSum = 0.0;
+    double laSum = 0.0, laSum2 = 0.0;            /* (averaged twice, half a window each: the gain turns without a corner) */
+    std::vector<float> laG2;
+    int laAt1 = 0, laAt2 = 0;
     float limGain = 1.0f, dcX[2] = {}, dcY[2] = {};
     float hfLp[2] = {}, hfEnv = 0.0f, hfGain = 1.0f;
-    float vol = 1.0f;
+    float vol = 1.0f, volS = -1.0f, volA = 1.0f;              /* VOLUME, gliding there */
     float hostBpm = 0.0f;
     int sentProgram = -1;
     void applyParams(bool force = false);
