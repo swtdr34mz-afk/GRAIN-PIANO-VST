@@ -71,6 +71,7 @@ public:
     void loopPlay() { loopReq.store(1); }
     void loopRec() { loopReq.store(2); }
     void loopClear() { loopReq.store(3); }
+    void panic() { panicReq.store(true); }       /* everything silent, now: notes, grains, room, texture; the LOOP stops */
     void preview(int note) { previewReq.store(note); }   /* the panel's keys */
 
     /* what the panel shows: a snapshot after each block */
@@ -112,6 +113,9 @@ private:
     std::array<Held, 128> held{};
     bool sustain = false;
     std::atomic<int> loopReq{0}, previewReq{-1};
+    std::atomic<bool> panicReq{false};
+    int panicState = 0, panicLeft = 0;           /* 1: the output fades (8 ms), 2: silent till the old sound is out, 3: back up */
+    float panicG = 1.0f;
     int previewOn = -1, previewLeft = 0;
     int64_t quietSamples = 0;
     /* the limiter that looks ahead (1.5 ms): the lowest gain needed in the window (a deque), let go slowly, then

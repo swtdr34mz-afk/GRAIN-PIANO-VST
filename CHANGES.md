@@ -1,6 +1,10 @@
 # Changes
 
 ## Unreleased
+- PANIC button: silences every note, grain, the room and the texture at once, and your sound stays as it is. The DAW's own "all sound off" does the same
+- Rain, sea, tape and the other textures now fade out a few seconds after you stop playing. Before, they never ended
+- The presets have less ambience: shorter tails and less reverb on CLOUD, AURORA, MIDNIGHT RAIN, DREAMCORE, UNDERWATER and STARDUST
+- LOW SPLIT on the new SPLIT page: below C2 (or any point you set) you play one bass note at a time, with all effects or as a DRY BASS that stays clear under the cloud
 
 ## 1.5
 - 64 voices instead of 32: with the sustain pedal down notes no longer disappear. If all 64 are in use, the quietest note fades out first, and the lowest note always stays

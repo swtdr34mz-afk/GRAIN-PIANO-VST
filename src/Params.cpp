@@ -8,11 +8,13 @@ using namespace gp;
 static const char *const X_NAME[NPARAM - NK] = {"Scale", "Root", "Keys", "Split", "Split Point", "Left Scale",
                                                 "Loop Length", "Quantize", "Click", "Tempo", "Memory Freeze", "Volume",
                                                 "Melt", "Flow", "Infinite", "Glow",
-                                                "Tuning", "Body", "Strings", "Hammer", "Resonance", "Character"};
+                                                "Tuning", "Body", "Strings", "Hammer", "Resonance", "Character",
+                                                "Low Split", "Low Split Point", "Low Split Level"};
 static const char *const X_ID[NPARAM - NK] = {"scale", "root", "keys", "split", "split_point", "left_scale",
                                               "loop_length", "quantize", "click", "tempo", "memory_freeze", "volume",
                                               "perform_melt", "perform_flow", "perform_infinite", "perform_glow",
-                                              "tuning", "body", "strings", "hammer", "resonance", "character"};
+                                              "tuning", "body", "strings", "hammer", "resonance", "character",
+                                              "low_split", "low_split_point", "low_split_level"};
 
 int listCount(int p)
 {
@@ -27,16 +29,17 @@ int listCount(int p)
     case X_QUANT: return 4;
     case X_CLICK: return NCLICK;
     case X_MEMORY: return 2;
+    case X_LOW: return NLOW;
     default: return 0;
     }
 }
 
-int minOf(int p) { return p == X_TEMPO ? 60 : p == X_SPOINT ? 24 : 0; }
+int minOf(int p) { return p == X_TEMPO ? 60 : p == X_SPOINT || p == X_LPOINT ? 24 : 0; }
 int maxOf(int p)
 {
     if (isList(p)) return listCount(p) - 1;
     if (p == X_TEMPO) return 200;
-    if (p == X_SPOINT) return 96;
+    if (p == X_SPOINT || p == X_LPOINT) return 96;
     return 100;
 }
 
@@ -49,6 +52,8 @@ int defaultOf(int p)
     case X_CLICK: return CLICK_REC;
     case X_TEMPO: return 120;
     case X_SPOINT: return 60;      /* C3 (MIDI 60), the standard split point */
+    case X_LPOINT: return 48;      /* C2 (MIDI 48) */
+    case X_LLEV: return 50;
     case X_VOLUME: return 80;
     case X_BODY: return 50;        /* as recorded */
     case X_RESON: return 30;
@@ -96,7 +101,9 @@ juce::String valueText(int p, int v, int preset)
     case X_ROOT: return ROOT_NAME[v];
     case X_KEYS: return KEYS_NAME[v];
     case X_SOCT: return SOCT_NAME[v];
-    case X_SPOINT: return noteName(v);
+    case X_SPOINT: case X_LPOINT: return noteName(v);
+    case X_LOW: { static const char *const N[NLOW] = {"OFF", "BASS", "DRY BASS"}; return N[v]; }
+    case X_LLEV: return (v > 50 ? "+" : "") + juce::String((float)(v - 50) * 0.24f, 1) + " dB";
     case X_SLSC: return v == 0 ? juce::String("SAME") : juce::String(SCALES[v - 1].name);
     case X_LEN: return LEN_NAME[v];
     case X_QUANT: return QUANT_NAME[v];

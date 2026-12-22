@@ -26,6 +26,9 @@
   a side, 8 lines; float delay; dampers by pitch + dulling (dmp/rlp), half pedal (g_pedal_pos, I.lift), kill 3 = struck again
   under the pedal; no tanh at the output (out_soft above 1), look-ahead limiter in PluginProcessor.cpp (1.5 ms, in the latency).
 
+- PANIC (proc.panic(), CC 120: fade 8 ms, g_panic, silence, on), the texture's gate E.txf, shorter presets; LOW SPLIT in the engine's
+  note_on (LOW_BASS, LOW_DRY past delay and room; params X_LOW, X_LPOINT 48, X_LLEV), page SPLIT.
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.

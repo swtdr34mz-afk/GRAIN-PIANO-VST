@@ -546,7 +546,7 @@ struct PageDef { const char *name; std::vector<std::pair<int, const char *>> k; 
 const std::vector<PageDef> &pages()
 {
     using namespace gp;
-    static const std::vector<PageDef> P = {   /* (the FM-1's thirteen pages, folded into eight of six) */
+    static const std::vector<PageDef> P = {   /* (the FM-1's thirteen pages, folded, and the plugin's own) */
         { "PERFORM", { { gpx::X_W1, "MELT" }, { gpx::X_W2, "FLOW" }, { gpx::X_W3, "INFINITE" }, { gpx::X_W4, "GLOW" } } },
         { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { K_PEDAL, "PEDAL" }, { K_FELT, "FELT" }, { gpx::X_VOLUME, "VOLUME" } } },
         { "INSTRUMENT", { { gpx::X_TUNE, "TUNING" }, { gpx::X_BODY, "BODY" }, { gpx::X_STRINGS, "STRINGS" }, { gpx::X_HAMMER, "HAMMER" }, { gpx::X_RESON, "RESONANCE" }, { gpx::X_CHAR, "CHARACTER" } } },
@@ -556,7 +556,8 @@ const std::vector<PageDef> &pages()
         { "TEXTURE", { { K_TEX, "TEXTURE" }, { K_TLEV, "LEVEL" }, { K_TCHAR, "CHAR" }, { K_TREACT, "REACT" }, { K_PRESS, "PRESSURE" }, { K_PAMT, "AMOUNT" } } },
         { "PULSE", { { K_PULSE, "PULSE" }, { K_SWING, "SWING" }, { K_PUMP, "PUMP" }, { K_MLEV, "MEMORY" }, { K_MSCAN, "WANDER" } } },
         { "LOOP", { { gpx::X_LEN, "LENGTH" }, { gpx::X_QUANT, "QUANTIZE" }, { gpx::X_CLICK, "CLICK" }, { gpx::X_TEMPO, "TEMPO" } } },
-        { "KEYS", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" }, { gpx::X_SOCT, "SPLIT" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
+        { "KEYS", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" } } },
+        { "SPLIT", { { gpx::X_LOW, "LOW SPLIT" }, { gpx::X_LPOINT, "LOW POINT" }, { gpx::X_LLEV, "LOW LEVEL" }, { gpx::X_SOCT, "OCTAVE" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
     };
     return P;
 }
@@ -596,6 +597,12 @@ void Panel::build()
     rec->onPress = [this](const juce::MouseEvent &) { proc.loopRec(); };
     rec->lit = [this] { GpProcessor::View v; proc.view(v); return v.loopRec == 2 ? 1.0f : v.loopRec == 1 ? ((juce::Time::getMillisecondCounter() / 250u) & 1u ? 1.0f : 0.2f) : 0.0f; };
     button("CLEAR", { x + 148.0f, by, 76.0f, bh }, 6)->onPress = [this](const juce::MouseEvent &) { proc.loopClear(); };
+
+    auto *pan = button("PANIC", { 1090.0f, by, 84.0f, bh }, 9);
+    pan->onPress = [this](const juce::MouseEvent &) {
+        if (auto *p = proc.param(gpx::X_MEMORY); p->getValue() > 0.5f) { swtd::gestureBegin(p); p->setValueNotifyingHost(0.0f); swtd::gestureEnd(p); }
+        proc.panic();
+    };
 
     /* the macros: always at hand */
     for (int m = 0; m < 2; ++m) {
