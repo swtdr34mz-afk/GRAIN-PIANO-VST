@@ -33,6 +33,8 @@
   crossfades between two sets of taps (rs_a, rs_b, rs_x). The crackle test (gp_ui_test, a cross-section; everything: GP_STRESS=0 and =1,
   10 minutes each; one case: GP_CRACKLE="preset,many,rate,name") must stay at 0. Anything a knob moves needs a line or a glide per sample.
 
+- Clear bass: low_part (C1 .. C3) scales PEDAL's ringing on, the grains' release and level; low_cut (160 Hz) before room and delay.
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.

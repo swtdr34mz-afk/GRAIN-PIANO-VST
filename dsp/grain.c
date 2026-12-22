@@ -294,6 +294,7 @@ static struct {
                                          * would bend the pitch of the whole tail) */
     float rv_wo[RV_NL];                 /* the lines' wander at the last chunk's end */
     int rv_run;
+    float lc[3][2];                     /* the room's and the delay's low cut (160 Hz, 12 dB): no bass in there */
     float rv_in;                        /* the room opens: what goes in fades in (or it would start with a jump) */
     float ul0, gl0, hm0, wd0, mt0;                     /* TUNING's second string, STRINGS' glass at the last chunk's end */
     /* the knobs glide: q is what sounds, E.p where they stand; the ones at the end of the chain per sample */
@@ -833,6 +834,8 @@ static float voice_loud(const voice_t *v)
     float gr = v->ng ? 0.35f * v->genv * E.p.mix : 0.0f;
     return v->amp * fm_maxf(dry, gr);
 }
+/* 0 at C1 and below .. 1 from C3 on: how much of the ringing on, the grains, a note gets (the bass stays clear) */
+static float low_part(float m) { return fm_clampf((m - 36.0f) * (1.0f / 24.0f), 0.0f, 1.0f); }
 static void note_on(int note, float m, float vel)
 {
     int i, best = -1, low = -1;
@@ -1177,7 +1180,7 @@ static void run_commands(void)
             for (i = 0; i < X_NQ; i++) X.q[i].on = 0;
             X.hn = 0; X.npc = 0; X.glow = 0.0f;
             E.txf = E.s_txg = 0.0f; E.dl_lpl = E.dl_lpr = E.tlpl = E.tlpr = E.rv_hpl = E.rv_hpr = E.lowz[0] = E.lowz[1] = 0.0f;
-            zero(E.rv_lp, sizeof E.rv_lp); zero(I.rs_lp, sizeof I.rs_lp); zero(I.bz, sizeof I.bz);
+            zero(E.rv_lp, sizeof E.rv_lp); zero(E.lc, sizeof E.lc); zero(I.rs_lp, sizeof I.rs_lp); zero(I.bz, sizeof I.bz);
             for (i = 0; i < 4; i++) E.dr_y1[i] = E.dr_y2[i] = 0.0f;
             zero(dl_buf, sizeof dl_buf);
             break;
@@ -1293,7 +1296,7 @@ static void spawn(int vi, float lfo, float size_s, float gnorm)
     g->pl = fm_sqrtf(0.5f * (1.0f - pan));
     g->pr = fm_sqrtf(0.5f * (1.0f + pan));
     g->gl = g->gr = 0.0f;
-    g->amp = gnorm * (0.75f + 0.25f * rndu()) * (float)ck_gain[ck_off[gs] + (ip >> CK_SH)] * (1.0f / 256.0f);
+    g->amp = (0.45f + 0.55f * fm_clampf((v->m - 36.0f) * (1.0f / 24.0f), 0.0f, 1.0f)) * gnorm * (0.75f + 0.25f * rndu()) * (float)ck_gain[ck_off[gs] + (ip >> CK_SH)] * (1.0f / 256.0f);
     g->v = (uint8_t)vi;
     g->on = 1;
     v->ng++;
@@ -1421,6 +1424,11 @@ static void texture(const gparams_t *p, float *l, float *r)
     *l = ol; *r = orr;
 }
 
+static inline float low_cut(float *z, float x)
+{
+    z[0] += 0.0225f * (x - z[0]); x -= z[0];
+    z[1] += 0.0225f * (x - z[1]); return x - z[1];
+}
 /* straight up to 4, then rounded, never above 8: twenty loud notes stay clean, the processor's limiter takes them down as a
  * whole (rounded at 1, their steep edges ticked) */
 static inline float out_soft(float x)
@@ -1594,13 +1602,15 @@ void g_render(float *lr, uint32_t n, float gain)
             voice_tick(v);
             v->aenv = fm_minf(1.0f, v->aenv + atk_step);
             if (!v->held) {
-                /* the damper: slower on the long bass strings, faster above, none on the top octave and a half; lifted by
-                 * the pedal, half or wholly; and it takes the highs first */
-                float on = (1.0f - I.lift) * (1.0f - I.lift), k = fm_clampf(1.75f - 0.0115f * (v->m - 24.0f), 0.7f, 1.75f);
+                /* the damper: quick in the bass (a run stays clear), none on the top octave and a half; lifted by the
+                 * pedal, half or wholly; it takes the highs first. The knob PEDAL's ringing on is for the notes above: it
+                 * and the grains' RELEASE get short towards C1 */
+                float on = (1.0f - I.lift) * (1.0f - I.lift), k = fm_clampf(0.6f + 0.012f * (v->m - 28.0f), 0.6f, 0.9f);
+                const float hi = low_part(v->m), ped = p->pedal * p->pedal * 8.0f * hi * hi * hi;
                 if (v->m > 89.5f) k = 14.0f;
-                v->denv *= fm_exp2f(-(float)cn * 1.442695f * on / (SR * (k * 0.12f + p->pedal * p->pedal * 8.0f)));
-                v->dmp += (on - v->dmp) * (1.0f - chunk_coef(0.03f + p->pedal * p->pedal * 2.0f));
-                v->genv *= g_rel;
+                v->denv *= fm_exp2f(-(float)cn * 1.442695f * on / (SR * (k * 0.12f + ped)));
+                v->dmp += (on - v->dmp) * (1.0f - chunk_coef(0.03f + 0.25f * ped));
+                v->genv *= hi < 1.0f ? fm_exp2f(fm_log2f(g_rel) / (0.12f + 0.88f * hi * hi + (1.0f - hi) * I.lift)) : g_rel;
             }
             v->scan += (float)cn * smp_ratio * scan_k;
             {
@@ -1868,7 +1878,7 @@ void g_render(float *lr, uint32_t n, float gain)
             }
             /* the ping-pong delay */
             {
-                float dlo, dro, in = (L + R) * 0.5f * E.s_send;
+                float dlo, dro, in = low_cut(E.lc[2], (L + R) * 0.5f) * E.s_send;
                 uint32_t rl = E.dl_w + DL_N - DL_L, rr = E.dl_w + DL_N - DL_R;
                 if (rl >= DL_N) rl -= DL_N;
                 if (rr >= DL_N) rr -= DL_N;
@@ -1888,7 +1898,7 @@ void g_render(float *lr, uint32_t n, float gain)
                 float y[RV_NL], in[2], er[2] = {0.0f, 0.0f}, ol, orr;
                 int k, c;
                 E.rv_in += (1.0f - E.rv_in) * 0.002f;
-                rv_pre[0][E.rv_w & (RV_PRE - 1u)] = L * E.rv_in; rv_pre[1][E.rv_w & (RV_PRE - 1u)] = R * E.rv_in;
+                rv_pre[0][E.rv_w & (RV_PRE - 1u)] = low_cut(E.lc[0], L) * E.rv_in; rv_pre[1][E.rv_w & (RV_PRE - 1u)] = low_cut(E.lc[1], R) * E.rv_in;
                 for (c = 0; c < 2; c++) {
                     float x;
                     for (k = 0; k < 6; k++) {   /* (each wall sends some of the other side) */
