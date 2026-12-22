@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.7
 - MIDI Learn keeps the channel: the same CC on two channels can drive two controls (CH1 CC45 and CH2 CC45); CCs learned before still answer on every channel <!-- no-announce -->
 - Fix: a knob turned with the mouse wheel just before the window closes no longer loses its automation in the DAW <!-- no-announce -->
 
