@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+- Fixed: the plugin could go silent, or lose notes, after a lot of playing with MELT, FLOW, INFINITE or GLOW up, and stay so until it was loaded again. Voices with only grains left never became free
+- With MIX all the way up the piano stays audible underneath: a key always answers. MELT and FLOW together no longer delay the note by seconds
 
 ## 1.9
 - Clear bass runs: the dampers stop the low strings quickly, the presets' ringing on is for the notes above C3, and the grains of low notes are shorter and quieter

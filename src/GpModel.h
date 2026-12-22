@@ -81,6 +81,7 @@ inline gparams_t makeParams(const int *kin, int preset, float bpm, const int *wo
             else { int y = k[x->k] + x->d * v / 100; k[x->k] = y < 0 ? 0 : y > 100 ? 100 : y; }
         }
     }
+    const int atk0 = k[K_ATK];
     for (int m = 0; world && m < NWORLD; ++m) {
         const int v = world[m];
         for (int i = 0; i < WORLD[m].n && v > 0; ++i) {
@@ -89,6 +90,8 @@ inline gparams_t makeParams(const int *kin, int preset, float bpm, const int *wo
             else { int y = k[x->k] + x->d * v / 100; k[x->k] = y < 0 ? 0 : y > 100 ? 100 : y; }
         }
     }
+    /* MELT and FLOW soften the attack, together by seconds: a key seemed dead. They stop at 0.17 s (the knob itself does not) */
+    if (k[K_ATK] > 62) k[K_ATK] = atk0 > 62 ? atk0 : 62;
     gparams_t p{};
     auto F = [&](int i) { return (float)k[i] * 0.01f; };
     p.tone = F(K_TONE); p.dyn = F(K_DYN); p.mix = F(K_MIX);
