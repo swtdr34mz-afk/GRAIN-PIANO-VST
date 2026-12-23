@@ -296,6 +296,7 @@ static struct {
     float rv_wo[RV_NL];                 /* the lines' wander at the last chunk's end */
     int rv_run;
     float lc[3][2];                     /* the room's and the delay's low cut (160 Hz, 12 dB): no bass in there */
+    float yd, yw, yg1, yg;              /* the room gives way: how loud the piano and the room are, the room's gain (twice smoothed) */
     float rv_in;                        /* the room opens: what goes in fades in (or it would start with a jump) */
     float ul0, gl0, hm0, wd0, mt0;                     /* TUNING's second string, STRINGS' glass at the last chunk's end */
     /* the knobs glide: q is what sounds, E.p where they stand; the ones at the end of the chain per sample */
@@ -540,7 +541,8 @@ void g_init(void)
     X.gain = 1.0f; X.mid = 60.0f;
     zero(&d, sizeof d);
     d.tone = 0.7f; d.dyn = 0.6f; d.mix = 0.3f; d.size = 0.5f; d.dens = 0.3f; d.pos = 0.2f; d.rel = 0.4f; d.pedal = 0.4f;
-    d.lowg = 1.0f; d.lowpt = 48; d.live = 1;
+    d.lowg = 1.0f; d.lowpt = 48; d.live = 1; d.top = 0.7f;
+    E.yg = E.yg1 = 1.0f;
     d.lrate = 0.3f; d.rsize = 0.5f; d.rmix = 0.3f; d.body = 0.5f;
     pbuf[0] = pbuf[1] = d;
     E.p = d;
@@ -2005,8 +2007,17 @@ void g_render(float *lr, uint32_t n, float gain)
                 rsx += rsi;
                 E.rv_hpl += 0.004f * (ol - E.rv_hpl); ol -= E.rv_hpl;   /* no rumble */
                 E.rv_hpr += 0.004f * (orr - E.rv_hpr); orr -= E.rv_hpr;
-                L = L * (1.0f - 0.45f * E.s_wet) + ol * E.s_wet * 1.6f;
-                R = R * (1.0f - 0.45f * E.s_wet) + orr * E.s_wet * 1.6f;
+                L *= 1.0f - 0.45f * E.s_wet; R *= 1.0f - 0.45f * E.s_wet;
+                ol *= E.s_wet * 1.6f; orr *= E.s_wet * 1.6f;
+                {   /* full playing in a big room: what does not fit under the limiter comes off the room, never off the keys */
+                    float d = fm_maxf(fm_fabsf(L), fm_fabsf(R)), w = fm_maxf(fm_fabsf(ol), fm_fabsf(orr)), t = p->top * 0.86f, g;
+                    E.yd += (d - E.yd) * (d > E.yd ? 0.02f : 0.00008f);
+                    E.yw += (w - E.yw) * (w > E.yw ? 0.02f : 0.00008f);
+                    g = fm_clampf((t - E.yd) / fm_maxf(0.8f * E.yw, 1e-4f), 0.25f, 1.0f);
+                    E.yg1 += (g - E.yg1) * (g < E.yg1 ? 0.003f : 0.00008f);
+                    E.yg += (E.yg1 - E.yg) * 0.004f;
+                    L += ol * E.yg; R += orr * E.yg;
+                }
             }
             if (anyl || fm_fabsf(E.lowz[0]) + fm_fabsf(E.lowz[1]) > 1e-6f) {   /* LOW SPLIT, dry: past the delay and the room */
                 E.lowz[0] += E.s_ta * (lbl[s] - E.lowz[0]); E.lowz[1] += E.s_ta * (lbr[s] - E.lowz[1]);

@@ -95,6 +95,7 @@ public:
     std::atomic<float> uiScale{0.0f};            /* 0: not set yet */
     std::atomic<juce::uint32> notesPlayed{0};    /* (tests) */
 
+    float limiterGain() const { return limGain; }     // (the tools: how far the output's guard takes it down)
 private:
     juce::SharedResourcePointer<GpPianoData> piano;   // (before the engine: it reads these frames)
     std::unique_ptr<gp::Engine> eng;
