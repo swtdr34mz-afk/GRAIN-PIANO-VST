@@ -175,6 +175,7 @@ void GpProcessor::applyParams(bool force)
         gpar.reson = (float)sent[X_RESON] * 0.01f; gpar.chr = (float)sent[X_CHAR] * 0.01f;
         gpar.low = (uint8_t)sent[X_LOW]; gpar.lowpt = (uint8_t)sent[X_LPOINT];
         gpar.live = (uint8_t)sent[X_GRAND];
+        gpar.top = CEIL / juce::jmax(0.05f, (float)sent[X_VOLUME] / 80.0f);
         gpar.lowg = juce::Decibels::decibelsToGain((float)(sent[X_LLEV] - 50) * 0.24f);
         eng->g_params(&gpar);
     }

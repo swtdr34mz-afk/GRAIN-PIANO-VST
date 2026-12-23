@@ -1,6 +1,7 @@
 # Changes
 
 ## Unreleased
+- Loud playing in a big room: the piano keeps its level now. When it gets full, the reverb steps back for a moment, before it took the ringing notes down with it
 
 ## 2.1
 - The piano is alive now: GRAND on the INSTRUMENT page plays FLÜGELSCHLAG's engine. Every string is calculated while you play, partial by partial, from pianissimo to fortissimo, no two strokes the same. The grains, the room and all effects bloom out of it

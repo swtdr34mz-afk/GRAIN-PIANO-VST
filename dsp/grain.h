@@ -51,6 +51,8 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
     /* (plugin) the piano beside the grains: 1 LIVE, calculated (FLUEGELSCHLAG's engine, LiveGrand.h), 0 the recording; a note
      * keeps what it was struck with */
     uint8_t live;
+    /* (plugin) how loud the engine may get before the processor's limiter takes everything down: the room gives way first */
+    float top;
 } gparams_t;
 
 void g_init(void);

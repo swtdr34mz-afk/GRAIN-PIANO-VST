@@ -5,6 +5,7 @@
  *   gp_render out.wav [preset] [seconds]           a phrase played: four chords */
 #include "../src/PluginEditor.h"
 #include <iostream>
+#include <cmath>
 
 static void playChord(GpProcessor &p, std::initializer_list<int> notes, int blocks, bool off)
 {
@@ -40,6 +41,44 @@ int main(int argc, char **argv)
     }
     const bool pedal = std::getenv("GP_PEDAL") != nullptr;   /* the pedal as a pianist uses it: lifted at each chord */
     proc.prepareToPlay(44100.0, 512);
+    if (std::getenv("GP_FULL") && out.endsWithIgnoreCase(".wav")) {
+        /* full playing: single notes, a legato line, then both hands with the pedal. Prints how far the limiter takes it all down */
+        struct Ev { double at; int n, v; bool on; };
+        std::vector<Ev> ev; std::vector<double> up;
+        auto note = [&](double at, double len, int n, int v) { ev.push_back({ at, n, v, true }); ev.push_back({ at + len, n, 0, false }); };
+        const int single[4] = { 57, 64, 72, 76 }, line[8] = { 69, 72, 71, 67, 64, 67, 69, 76 };
+        for (int i = 0; i < 4; ++i) note(i * 0.75, 0.3, single[i], 92);
+        for (int i = 0; i < 8; ++i) note(3.4 + i * 0.4, 0.46, line[i], 88);
+        const int bass[4] = { 33, 41, 36, 43 }, ch[4][4] = { { 57, 60, 64, 67 }, { 57, 60, 65, 69 }, { 55, 60, 64, 67 }, { 55, 59, 62, 69 } };
+        for (int c = 0; c < 4; ++c) {
+            const double t = 7.4 + 2.2 * c;
+            up.push_back(t);
+            note(t, 2.0, bass[c], 104); note(t, 2.0, bass[c] + 12, 100);
+            for (int n : ch[c]) note(t, 2.0, n, 96);
+            for (int e = 1; e < 8; ++e) note(t + e * 0.275, 0.4, ch[c][(e * 3) & 3] + 12 * (1 + (e >> 2)), 104);
+        }
+        const int total = (int)(scale * 44100.0f / 64.0f);
+        juce::AudioBuffer<float> all(2, total * 64), buf(2, 64);
+        juce::MidiBuffer midi;
+        double sum = 0.0; float least = 0.0f; int over = 0, n = 0;
+        for (int b = 0; b < total; ++b) {
+            const double t0 = b * 64 / 44100.0, t1 = (b + 1) * 64 / 44100.0;
+            for (auto u : up) { if (u >= t0 && u < t1) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0); if (u + 0.08 >= t0 && u + 0.08 < t1) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0); }
+            for (int on = 0; on < 2; ++on)
+                for (auto &e : ev) if (e.on == (on == 1) && e.at >= t0 && e.at < t1) midi.addEvent(e.on ? juce::MidiMessage::noteOn(1, e.n, (juce::uint8)e.v) : juce::MidiMessage::noteOff(1, e.n), 0);
+            buf.clear(); proc.processBlock(buf, midi); midi.clear();
+            for (int c = 0; c < 2; ++c) all.copyFrom(c, b * 64, buf, c, 0, 64);
+            const float db = juce::Decibels::gainToDecibels(proc.limiterGain());
+            if (t0 > 7.4 && t0 < 16.2) { sum += db; least = std::min(least, db); over += db < -1.0f; ++n; }
+        }
+        juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile(out);
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(f), 44100.0, 2, 24, {}, 0));
+        if (w) w->writeFromAudioSampleBuffer(all, 0, all.getNumSamples());
+        std::cout << out << ": the limiter, both hands: mean " << juce::String(sum / juce::jmax(1, n), 1) << " dB, at most " << juce::String(least, 1) << " dB, over 1 dB " << 100 * over / juce::jmax(1, n) << " % of the time\n";
+        return 0;
+    }
     if (out.endsWithIgnoreCase(".wav")) {
         const int total = (int)(scale * 44100.0f / 512.0f);
         juce::AudioBuffer<float> all(2, total * 512), buf(2, 512);
