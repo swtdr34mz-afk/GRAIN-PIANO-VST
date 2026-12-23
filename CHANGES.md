@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 2.2
 - Loud playing in a big room: the piano keeps its level now. When it gets full, the reverb steps back for a moment, before it took the ringing notes down with it
 
 ## 2.1
