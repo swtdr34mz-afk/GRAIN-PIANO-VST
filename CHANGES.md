@@ -1,7 +1,9 @@
 # Changes
 
 ## Unreleased
-- [minor] The piano is alive now: GRAND on the INSTRUMENT page plays FLÜGELSCHLAG's engine. Every string is calculated while you play, partial by partial, from pianissimo to fortissimo, no two strokes the same. The grains, the room and all effects bloom out of it
+
+## 2.1
+- The piano is alive now: GRAND on the INSTRUMENT page plays FLÜGELSCHLAG's engine. Every string is calculated while you play, partial by partial, from pianissimo to fortissimo, no two strokes the same. The grains, the room and all effects bloom out of it
 - Pedal down, all 88 open strings answer what you play (RESONANCE), and the dampers take hold of every partial like felt does
 - Low chords stay clear: a low note above a lower one leaves the ground to it
 - TUNING lets the strings of each note drift apart, like an old piano, and the grains are in tune with the strings
