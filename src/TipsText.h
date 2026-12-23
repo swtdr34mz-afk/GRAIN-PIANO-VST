@@ -64,6 +64,7 @@ static const swtd::TipText kTips[] = {
     { "PLAY", u8"The LOOP from the top, or stop." },
     { "REC", u8"Record into the LOOP (stopped: a bar's count-in first). Again: it plays on." },
     { "PANIC", u8"Silence, now: every note, grain, the room and the texture. The LOOP stops. Your sound stays as it is." },
+    { "GRAND", u8"LIVE: the piano is calculated while you play, string by string, and its open strings answer under the pedal. RECORDED: the sampled grand, as before 2.1." },
     { "LOW SPLIT", u8"Below the LOW POINT one bass note at a time. BASS: with all effects. DRY BASS: without grains, delay and room, so it stays clear." },
     { "LOW SPLIT POINT", u8"Where the bass ends: C2 to begin with." },
     { "LOW SPLIT LEVEL", u8"How loud the bass is, 12 dB down to 12 dB up." },

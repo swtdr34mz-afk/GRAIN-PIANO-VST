@@ -13,6 +13,7 @@ enum {
     X_W1, X_W2, X_W3, X_W4,          /* PERFORM: gp::WORLD's four macros */
     X_TUNE, X_BODY, X_STRINGS, X_HAMMER, X_RESON, X_CHAR,   /* INSTRUMENT */
     X_LOW, X_LPOINT, X_LLEV,         /* LOW SPLIT: the bass under its point, its level (50: as it is) */
+    X_GRAND,                         /* the piano: 0 RECORDED, 1 LIVE (calculated) */
     NPARAM
 };
 

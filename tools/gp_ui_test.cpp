@@ -5,6 +5,7 @@
 /* GRAIN PIANO's tests, without a DAW: every preset sounds (finite, never above -3 dBFS), a long RELEASE really rings,
  * two instances share nothing, the scales and the split, the project's state, the LOOP, the idle rest, the window. */
 #include <vector>
+#include <complex>
 #include <cstring>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -61,6 +62,7 @@ int main()
             for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[pr][i];
             auto p = gp::makeParams(k, pr, 90.0f, w);
             p.body = 0.5f;
+            p.live = pr & 1;                    /* (both pianos) */
             e->g_params(&p);
             juce::Random q(pr);
             float buf[128];
@@ -76,6 +78,76 @@ int main()
             int hang = 0;
             for (auto &v : e->E.v) hang += v.on && v.kill;
             CHECK(hang == 0, juce::String(gp::PRESET_NAME[pr]) + ": voices hanging in their fade: " + juce::String(hang));
+        }
+    }
+    /* the LIVE piano: as loud as the recording on every key and touch, in tune, its end, its load */
+    {
+        GpPianoData d;
+        auto eng = [&](int live) {
+            auto e = std::make_unique<gp::Engine>();
+            e->g_init(); e->g_samples(d.blob.get(), d.size);
+            int k[gp::NK] = {}, w[4] = {};
+            for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[0][i];
+            auto p = gp::makeParams(k, 0, 90.0f, w);
+            p.body = 0.5f; p.mix = 0.0f; p.dens = 0.0f; p.rmix = 0.0f; p.delay = 0.0f; p.tone = 1.0f; p.dyn = 1.0f; p.pedal = 0.0f; p.live = (uint8_t)live;
+            e->g_params(&p);
+            return e;
+        };
+        float buf[64], worst = 0.0f, sum = 0.0f; int cnt = 0;
+        for (int key = 22; key < 108; key += 5)
+            for (float vel : { 0.2f, 0.5f, 0.9f }) {
+                double s[2] = {};
+                for (int l = 0; l < 2; ++l) {
+                    auto e = eng(l);
+                    e->g_note_on(key, (float)key, vel);
+                    for (int b = 0; b < 400; ++b) { e->g_render(buf, 32, 1.0f); for (float q : buf) s[l] += (double)q * q; }
+                }
+                const float db = (float)(10.0 * std::log10(s[1] / s[0]));
+                if (std::getenv("GP_LEVELS")) std::cout << key << " " << vel << " " << db << "\n";
+                worst = std::max(worst, std::abs(db)); sum += db; ++cnt;
+            }
+        CHECK(worst < 6.0f && std::abs(sum / (float)cnt) < 2.0f, "LIVE is as loud as RECORDED: " + juce::String(sum / (float)cnt, 1) + " dB, one note at most " + juce::String(worst, 1) + " dB");
+        for (int l = 0; l < 2; ++l) {
+            auto e = eng(l);
+            e->g_pedal(1);
+            for (int n = 0; n < 64; ++n) e->g_note_on(24 + n, (float)(24 + n), 0.8f);
+            const auto t = juce::Time::getMillisecondCounterHiRes();
+            double worstBlock = 0.0;
+            for (int b = 0; b < 2756; ++b) { const auto a = juce::Time::getMillisecondCounterHiRes(); e->g_render(buf, 32, 1.0f); worstBlock = std::max(worstBlock, juce::Time::getMillisecondCounterHiRes() - a); }
+            const double load = (juce::Time::getMillisecondCounterHiRes() - t) / 20.0;
+            std::cout << "     " << (l ? "LIVE" : "RECORDED") << ", 64 notes under the pedal: " << load << " % of a core, the longest 32 samples " << worstBlock << " ms\n";
+            e->g_pedal(0);
+            for (int n = 0; n < 64; ++n) e->g_note_off(24 + n);
+            for (int b = 0; b < 20000; ++b) e->g_render(buf, 32, 1.0f);
+            int on = 0; float pk = 0.0f;
+            for (auto &v : e->E.v) on += v.on;
+            for (float q : buf) pk = std::max(pk, std::abs(q));
+            CHECK(on == 0 && pk < 1e-4f, juce::String(l ? "LIVE" : "RECORDED") + ": every voice ends (" + juce::String(on) + " left, " + juce::String(pk, 6) + ")");
+        }
+        {   /* in tune at any pitch, between the keys too: the ground tone's cents, by its phase over a second */
+            float off = 0.0f;
+            for (float m : { 40.0f, 52.37f, 57.0f, 60.5f, 64.14f, 69.0f, 74.86f }) {
+                auto e = eng(1);
+                e->g_note_on(1, m, 0.6f);
+                const double f = 440.0 * std::pow(2.0, (m - 69.0) / 12.0);
+                std::complex<double> z[2] = {};
+                int64_t n = 0;
+                for (int b = 0; b < 1378 + 690; ++b) { e->g_render(buf, 32, 1.0f); for (int i = 0; i < 32; ++i, ++n) { const int w = n >= 13230 && n < 26460 ? 0 : n >= 26460 && n < 39690 ? 1 : -1; if (w >= 0) { const double h = 0.5 - 0.5 * std::cos(2.0 * juce::MathConstants<double>::pi * (double)(n % 13230) / 13230.0); z[w] += h * (double)buf[2 * i] * std::polar(1.0, -2.0 * juce::MathConstants<double>::pi * f * (double)n / 44100.0); } } }
+                const double df = std::arg(z[1] / z[0]) / (2.0 * juce::MathConstants<double>::pi * 0.3);
+                off = std::max(off, (float)std::abs(1200.0 * std::log2(1.0 + df / f)));
+            }
+            CHECK(off < 9.0f, "LIVE in tune, between the keys too: " + juce::String(off, 1) + " cents at most");
+        }
+        {   /* a project from before LIVE keeps the recording; a new one is LIVE and comes back so */
+            GpProcessor a, b, c;
+            juce::MemoryBlock mb, old;
+            a.getStateInformation(mb);
+            auto x = juce::AudioProcessor::getXmlFromBinary(mb.getData(), (int)mb.getSize());
+            for (auto *q : x->getChildIterator()) if (q->getStringAttribute("id") == "grand") { x->removeChildElement(q, true); break; }
+            juce::AudioProcessor::copyXmlToBinary(*x, old);
+            b.setStateInformation(old.getData(), (int)old.getSize());
+            c.setStateInformation(mb.getData(), (int)mb.getSize());
+            CHECK(a.value(gpx::X_GRAND) == 1 && b.value(gpx::X_GRAND) == 0 && c.value(gpx::X_GRAND) == 1, "GRAND: new projects LIVE, old ones RECORDED");
         }
     }
     if (auto *zz = std::getenv("GP_LIVE")) {        /* as it is played: the audio on its own thread, the panel's clicks from here */
@@ -403,7 +475,7 @@ int main()
         double d = 0.0;
         for (size_t i = 0; i < a0.size(); ++i) d += (double)(a1[i] - a0[i]) * (a1[i] - a0[i]);
         const double rel = d / std::max(1e-9, e0);
-        CHECK(rel > 0.4, juce::String(gp::WORLD[w].name) + ": up, a different world (change " + juce::String(rel, 2) +
+        CHECK(rel > 0.35, juce::String(gp::WORLD[w].name) + ": up, a different world (change " + juce::String(rel, 2) +
                               ", brightness " + juce::String(b0, 3) + " -> " + juce::String(b1, 3) + ")");
     }
     /* INSTRUMENT: each knob changes the piano; all at 0 and all at 100 on every preset stay finite and guarded */

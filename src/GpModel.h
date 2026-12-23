@@ -104,6 +104,7 @@ inline gparams_t makeParams(const int *kin, int preset, float bpm, const int *wo
     p.press = (uint8_t)k[K_PRESS]; p.pamt = F(K_PAMT); p.mlev = F(K_MLEV); p.mscan = F(K_MSCAN);
     p.pulse = (uint8_t)k[K_PULSE]; p.bpm = bpm; p.swing = F(K_SWING); p.pump = F(K_PUMP);
     for (int i = 0; i < NXF; ++i) p.xf[i] = F(NK + i);
+    p.live = 1; p.lowg = 1.0f;
     return p;
 }
 

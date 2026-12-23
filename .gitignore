@@ -1,3 +1,4 @@
 build/
 build-*/
 *.png.tmp
+__pycache__/

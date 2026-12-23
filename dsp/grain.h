@@ -48,6 +48,9 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
      * the room (LOW_DRY); lowg: its gain */
     uint8_t low, lowpt;
     float lowg;
+    /* (plugin) the piano beside the grains: 1 LIVE, calculated (FLUEGELSCHLAG's engine, LiveGrand.h), 0 the recording; a note
+     * keeps what it was struck with */
+    uint8_t live;
 } gparams_t;
 
 void g_init(void);
@@ -85,5 +88,6 @@ void g_shed(void);                      /* the render ran late: fewer grains for
 /* for the screen: the grains sounding (where in their sample 0..255, how loud 0..255, their voice), and the voices */
 int g_grains(uint8_t *pos, uint8_t *lvl, uint8_t *voice, int max);
 int g_voice_pos(int v, uint8_t *note, uint8_t *pos);   /* 1 = voice v sounds: its note, its scan position 0..255 */
+void g_keys(float *k88);                 /* (plugin) how loud each of the piano's keys sounds, 0..1 */
 float g_level(void);                    /* the output level, 0..1, smoothed */
 int g_env(int note, int at);            /* the sample a note plays: its loudness at at (0..255 along it), 0..255 */

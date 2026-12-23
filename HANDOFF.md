@@ -38,6 +38,18 @@
 - A voice's fade ends by kf alone (kfs is gone: it hung voices with only grains left). GP_LIVE=30: played live from two threads,
   presets switched with the macros up; GP_FUZZ=n the same in one thread.
 
+- LIVE piano (branch live-grand, for 2.1): param X_GRAND (0 RECORDED, 1 LIVE, new projects LIVE, state/presets without it RECORDED).
+  grain.c: voice_t.live, lvv[] (one grandlive::Voice per voice, struck in voice_strike, run in the dry part), lopen (88 open strings,
+  open_strings(); only in scales of the piano's own keys, else the rs_buf strings), CLEAN UP cut, gtune (grains follow the tuner).
+  The grains still read the Salamander recording: the LIVE piano was measured on the same grand. 64 notes under the pedal: about 36 % of a
+  slow core (RECORDED 8 %). SAG is left out. The homepage's manual needs GRAND on the page INSTRUMENT (picture too) at the release.
+
+- The new face (23.12.2026, for 2.1, same PR): the instruments' line (NACHTEULE, FLUEGELSCHLAG) in night and cyan. Rendered pictures res/gui, made by
+  tools/design (`pip install bpy`): strings.py (rest, lit), front.py (panel, tube), then assets.py. The layout's numbers in front.py and
+  PluginEditor.cpp (WINDOW, TAGBOX, NAMEBOX, KP, SY ..) must agree. Cloud (the window): blend() mixes rest / lit per column by g_keys, compose() puts
+  the light in the air, the motes and the sound's wave into one picture (through juce::Graphics that cost 14 ms a frame, now 2). Check: GP_BENCH=1,
+  GP_FRAMES=n, GP_EDITOR=1 with gp_render. At the release: card picture, manual (all pictures, GRAND, the strip) and Discord thumbnail anew.
+
 ## Open
 - Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.

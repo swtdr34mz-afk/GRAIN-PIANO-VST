@@ -87,7 +87,7 @@ int main(int argc, char **argv)
     auto &panel = ed.getPanel();
     panel.setTransform({});
     if (auto *pg = std::getenv("GP_PAGE")) panel.showPage(juce::String(pg).getIntValue());
-    for (int i = 0; i < (lit ? 90 : 1); ++i) {
+    for (int i = 0; i < (lit ? juce::String(std::getenv("GP_FRAMES") ? std::getenv("GP_FRAMES") : "90").getIntValue() : 60); ++i) {
         if (lit) playChord(proc, {}, 2, false);
         panel.refresh();
     }
@@ -95,7 +95,19 @@ int main(int argc, char **argv)
         panel.createComponentSnapshot(panel.getLocalBounds(), true, scale);
         juce::Thread::sleep(1);
     }
+    if (std::getenv("GP_BENCH")) {              /* what a frame costs while it plays: the window with its strings, at this scale */
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 100; ++i) { playChord(proc, {}, 2, false); panel.refresh(); }
+        const double t1 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 100; ++i) { playChord(proc, {}, 2, false); panel.refresh(); panel.cloud.createComponentSnapshot(panel.cloud.getLocalBounds(), true, scale); }
+        const double t2 = juce::Time::getMillisecondCounterHiRes();
+        std::cout << "a frame: sound and step " << (t1 - t0) / 100.0 << " ms, drawn " << (t2 - t1 - (t1 - t0)) / 100.0 << " ms\n";
+    }
     auto img = panel.createComponentSnapshot(panel.getLocalBounds(), true, scale);
+    if (std::getenv("GP_EDITOR")) {             /* the whole window: the ? and the Ko-fi button too */
+        ed.setSize(gp_ui::Panel::W, gp_ui::Panel::H);
+        img = ed.createComponentSnapshot(ed.getLocalBounds(), true, scale);
+    }
     juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile(out);
     f.deleteFile();
     juce::FileOutputStream os(f);

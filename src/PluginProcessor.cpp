@@ -122,6 +122,7 @@ bool GpProcessor::savePresetFile(const juce::File &f)
     for (int k = 0; k < gp::NK; ++k)
         if (gpx::exists(k)) x.setAttribute(gpx::paramId(k), value(k));
     for (int k = gpx::X_W1; k <= gpx::X_CHAR; ++k) x.setAttribute(gpx::paramId(k), value(k));
+    x.setAttribute(gpx::paramId(gpx::X_GRAND), value(gpx::X_GRAND));
     if (!x.writeTo(f)) return false;
     const juce::SpinLock::ScopedLockType l(nameLock);
     fileName = f.getFileNameWithoutExtension().toUpperCase();
@@ -136,6 +137,7 @@ bool GpProcessor::loadPresetFile(const juce::File &f)
     for (int k = 0; k < gp::NK; ++k)
         if (gpx::exists(k)) setValue(k, x->getIntAttribute(gpx::paramId(k), gpx::defaultOf(k)));
     for (int k = gpx::X_W1; k <= gpx::X_CHAR; ++k) setValue(k, x->getIntAttribute(gpx::paramId(k), gpx::defaultOf(k)));
+    setValue(gpx::X_GRAND, x->getIntAttribute(gpx::paramId(gpx::X_GRAND), 0));   /* (a sound from before LIVE: the recording) */
     const juce::SpinLock::ScopedLockType l(nameLock);
     fileName = f.getFileNameWithoutExtension().toUpperCase();
     return true;
@@ -152,7 +154,7 @@ void GpProcessor::applyParams(bool force)
         if (v == sent[(size_t)p]) continue;
         if (p == X_MEMORY && sent[(size_t)p] != -1000) eng->g_memory(v);
         sent[(size_t)p] = v;
-        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_LLEV)) knobs = true;
+        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_GRAND)) knobs = true;
         if (p == X_LEN || p == X_QUANT || p == X_CLICK) loop = true;
     }
     if (program.load() != sentProgram) { sentProgram = program.load(); knobs = true; }   /* (another preset's macros) */
@@ -172,6 +174,7 @@ void GpProcessor::applyParams(bool force)
         gpar.strings = (float)sent[X_STRINGS] * 0.01f; gpar.hammer = (float)sent[X_HAMMER] * 0.01f;
         gpar.reson = (float)sent[X_RESON] * 0.01f; gpar.chr = (float)sent[X_CHAR] * 0.01f;
         gpar.low = (uint8_t)sent[X_LOW]; gpar.lowpt = (uint8_t)sent[X_LPOINT];
+        gpar.live = (uint8_t)sent[X_GRAND];
         gpar.lowg = juce::Decibels::decibelsToGain((float)(sent[X_LLEV] - 50) * 0.24f);
         eng->g_params(&gpar);
     }
@@ -219,7 +222,7 @@ void GpProcessor::renderTo(int64_t upto)
             std::memset(L, 0, sizeof(float) * (size_t)n);
             std::memset(R, 0, sizeof(float) * (size_t)n);
         } else
-            for (int i = 0; i < n; ++i) { L[i] = bl[(size_t)(2 * i)]; R[i] = bl[(size_t)(2 * i + 1)]; }
+            for (int i = 0; i < n; ++i) { L[i] = bl[(size_t)(2 * i)]; R[i] = bl[(size_t)(2 * i + 1)]; heard[heardAt++ & 4095u] = 0.5f * (L[i] + R[i]); }
         rendered += n;
     }
 }
@@ -394,6 +397,12 @@ void GpProcessor::fillView()
     v.ng = eng->g_grains(v.gpos, v.glvl, v.gvoice, G_NG);
     for (int i = 0; i < G_NV; ++i) v.von[i] = (uint8_t)eng->g_voice_pos(i, &v.vnote[i], &v.vpos[i]);
     v.level = eng->g_level();
+    eng->g_keys(v.key);
+    {   /* it starts where the sound rises through zero, so the wave stands instead of jumping */
+        uint32_t at = heardAt - 1100u;
+        for (int i = 0; i < 1800; ++i, --at) if (heard[(at - 1u) & 4095u] < 0.0f && heard[at & 4095u] >= 0.0f) break;
+        for (uint32_t i = 0; i < 256; ++i) v.wave[i] = heard[(at + i * 4u) & 4095u];
+    }
     v.loopBars = eng->g_seq_state(&v.loopPlay, &v.loopRec, &v.loopWhere, &v.loopBar);
     for (int i = 0; i < 64; ++i) {
         int kind;
@@ -436,6 +445,13 @@ void GpProcessor::setStateInformation(const void *data, int sizeInBytes)
     uiScale.store((float)xml->getDoubleAttribute("uiScale", 0.0));
     for (auto *a : { "program", "presetName", "uiScale" }) xml->removeAttribute(a);
     auto st = juce::ValueTree::fromXml(*xml);
+    /* a project from before the LIVE piano keeps the recording it was made with */
+    if (!st.getChildWithProperty("id", gpx::paramId(gpx::X_GRAND)).isValid()) {
+        juce::ValueTree old("PARAM");
+        old.setProperty("id", gpx::paramId(gpx::X_GRAND), nullptr);
+        old.setProperty("value", 0.0f, nullptr);
+        st.appendChild(old, nullptr);
+    }
     midiLearn.load(st, *this);
     apvts.replaceState(st);
 }
