@@ -78,7 +78,7 @@ jobs:
           mkdir -p shots
           r=build-tools/gp_render_artefacts/Release/gp_render
           $r shots/panel.png 0 1.0 0
-          $r shots/panel-lit.png 2 1.0 1
+          GP_EDITOR=1 GP_FRAMES=24 GP_PERFORM=60,40,55,30 $r shots/panel-lit.png 3 1.5 1   # (the card on the homepage)
       - uses: actions/upload-artifact@v4
         with:
           name: GRAIN-PIANO-panel
