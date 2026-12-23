@@ -549,7 +549,7 @@ const std::vector<PageDef> &pages()
     static const std::vector<PageDef> P = {   /* (the FM-1's thirteen pages, folded, and the plugin's own) */
         { "PERFORM", { { gpx::X_W1, "MELT" }, { gpx::X_W2, "FLOW" }, { gpx::X_W3, "INFINITE" }, { gpx::X_W4, "GLOW" } } },
         { "PIANO", { { K_TONE, "TONE" }, { K_DYN, "DYNAMICS" }, { K_MIX, "MIX" }, { K_PEDAL, "PEDAL" }, { K_FELT, "FELT" }, { gpx::X_VOLUME, "VOLUME" } } },
-        { "INSTRUMENT", { { gpx::X_TUNE, "TUNING" }, { gpx::X_BODY, "BODY" }, { gpx::X_STRINGS, "STRINGS" }, { gpx::X_HAMMER, "HAMMER" }, { gpx::X_RESON, "RESONANCE" }, { gpx::X_CHAR, "CHARACTER" } } },
+        { "INSTRUMENT", { { gpx::X_GRAND, "GRAND" }, { gpx::X_TUNE, "TUNING" }, { gpx::X_BODY, "BODY" }, { gpx::X_STRINGS, "STRINGS" }, { gpx::X_HAMMER, "HAMMER" }, { gpx::X_RESON, "RESONANCE" }, { gpx::X_CHAR, "CHARACTER" } } },
         { "GRAINS", { { K_SIZE, "SIZE" }, { K_DENS, "DENSITY" }, { K_POS, "POSITION" }, { K_SPRAY, "SPRAY" }, { K_FREEZE, "FREEZE" }, { K_WIDTH, "WIDTH" } } },
         { "MOTION", { { K_ATK, "ATTACK" }, { K_REL, "RELEASE" }, { K_LRATE, "RATE" }, { K_LDEPTH, "DEPTH" }, { K_LTARGET, "TARGET" }, { K_WOBBLE, "WOBBLE" } } },
         { "SPACE", { { K_RSIZE, "ROOM" }, { K_RMIX, "REVERB" }, { K_DELAY, "DELAY" }, { K_REV, "REVERSE" }, { K_HALO, "HALO" }, { K_HAMT, "HALO MIX" } } },
@@ -620,7 +620,7 @@ void Panel::build()
         t->onPress = [this, i](const juce::MouseEvent &) { showPage((int)i); };
         tabs.push_back(t);
         const int n = (int)P[i].k.size();
-        const float slot = (PAGE.getWidth() - 40.0f) / 6.0f, x0 = PAGE.getCentreX() - slot * (float)n * 0.5f;
+        const float slot = (PAGE.getWidth() - 40.0f) / (float)juce::jmax(6, n), x0 = PAGE.getCentreX() - slot * (float)n * 0.5f;
         for (int j = 0; j < n; ++j) {
             auto *l = light(P[i].k[(size_t)j].first, R2(x0 + slot * (float)j, PAGE.getY() + 14.0f, slot, PAGE.getHeight() - 22.0f), 56.0f,
                             P[i].k[(size_t)j].second);

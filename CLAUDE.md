@@ -17,6 +17,9 @@
   writes floats, a forward declaration is gone, and (since 1.1) the sample reader plays 16-bit stereo PCM ("PNO2",
   the full Salamander grand) instead of the mod's 4-bit ADPCM. `dsp/GrainEngine.h` includes it inside a struct: one engine per
   plugin instance. Fix sound bugs in the firmware repo and copy them over.
+- `dsp/LiveGrand.h` + `dsp/grand/`: the LIVE piano (param `grand`), FLUEGELSCHLAG's engine as voices at any pitch. `dsp/grand/Grand.h`,
+  `Math.h`, `Simd.h`, `Scale.h` are copies from swtdr34mz-afk/FLUEGELSCHLAG (`src/`, `core/`): change them there. After a new
+  `Grand.h` make `Level.h` again (`tools/grand_level.cpp`).
 - `src/GpTables.inc`: the presets, macros and scales, cut from the mod's `app.c`; since 1.2 the presets are gentler
   (the piano leads). The engine has 64 voices / 128 grains here (the mod 8 / 24).
 - Tests and the panel's picture: `cmake -B build-tools -DGP_TOOLS=ON` (`tools/gp_ui_test.cpp`, `tools/gp_render.cpp`;
