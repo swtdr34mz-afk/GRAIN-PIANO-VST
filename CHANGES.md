@@ -5,6 +5,8 @@
 - Pedal down, all 88 open strings answer what you play (RESONANCE), and the dampers take hold of every partial like felt does
 - Low chords stay clear: a low note above a lower one leaves the ground to it
 - TUNING lets the strings of each note drift apart, like an old piano, and the grains are in tune with the strings
+- A new face: you look into a grand at night, 88 strings of glass. Every key you play lights its string, the string swings, and its grains rise from it as sparks. The sound's own wave runs across the pins, whatever you play
+- Glass tubes full of light for all values, the presets in the display of the strip, in line with NACHTEULE and FLÜGELSCHLAG
 - GRAND on RECORDED is the sampled piano as before. Projects and presets you already have keep it; new ones start on LIVE
 
 ## 2.0

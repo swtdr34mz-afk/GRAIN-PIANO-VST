@@ -2079,6 +2079,22 @@ int g_voice_pos(int v, uint8_t *note, uint8_t *pos)
 
 float g_level(void) { return E.level; }
 
+void g_keys(float *k)                   /* (plugin) for the screen: how loud each of the 88 keys sounds, 0..1 */
+{
+    int i;
+    for (i = 0; i < 88; i++) k[i] = 0.0f;
+    for (i = 0; i < G_NV; i++) {
+        const voice_t *v = &E.v[i];
+        int n = (int)(v->m + 0.5f) - 21;
+        float dry, gr;
+        if (!v->on) continue;
+        n = n < 0 ? 0 : n > 87 ? 87 : n;
+        dry = !v->dry_on ? 0.0f : v->live ? fm_minf(1.0f, 5.0f * lvv[i].level()) : voice_loud(v) / fm_maxf(v->amp, 1e-4f);
+        gr = v->ng ? 0.5f * v->genv * E.s_grg : 0.0f;
+        k[n] = fm_maxf(k[n], v->amp * v->aenv * v->kf * fm_maxf(dry, gr));
+    }
+}
+
 int g_env(int note, int at)             /* the sample note plays: its loudness at at (0..255 of its length), 0..255 */
 {
     int e;

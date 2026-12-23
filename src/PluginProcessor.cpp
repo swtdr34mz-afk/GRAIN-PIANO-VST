@@ -222,7 +222,7 @@ void GpProcessor::renderTo(int64_t upto)
             std::memset(L, 0, sizeof(float) * (size_t)n);
             std::memset(R, 0, sizeof(float) * (size_t)n);
         } else
-            for (int i = 0; i < n; ++i) { L[i] = bl[(size_t)(2 * i)]; R[i] = bl[(size_t)(2 * i + 1)]; }
+            for (int i = 0; i < n; ++i) { L[i] = bl[(size_t)(2 * i)]; R[i] = bl[(size_t)(2 * i + 1)]; heard[heardAt++ & 4095u] = 0.5f * (L[i] + R[i]); }
         rendered += n;
     }
 }
@@ -397,6 +397,12 @@ void GpProcessor::fillView()
     v.ng = eng->g_grains(v.gpos, v.glvl, v.gvoice, G_NG);
     for (int i = 0; i < G_NV; ++i) v.von[i] = (uint8_t)eng->g_voice_pos(i, &v.vnote[i], &v.vpos[i]);
     v.level = eng->g_level();
+    eng->g_keys(v.key);
+    {   /* it starts where the sound rises through zero, so the wave stands instead of jumping */
+        uint32_t at = heardAt - 1100u;
+        for (int i = 0; i < 1800; ++i, --at) if (heard[(at - 1u) & 4095u] < 0.0f && heard[at & 4095u] >= 0.0f) break;
+        for (uint32_t i = 0; i < 256; ++i) v.wave[i] = heard[(at + i * 4u) & 4095u];
+    }
     v.loopBars = eng->g_seq_state(&v.loopPlay, &v.loopRec, &v.loopWhere, &v.loopBar);
     for (int i = 0; i < 64; ++i) {
         int kind;

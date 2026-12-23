@@ -88,6 +88,8 @@ public:
         bool hostTempo = false;
         uint8_t env[96];                         /* the last note's sample: its loudness along it (the outline) */
         int lastNote = 60;
+        float key[88];                           /* how loud each key's string and grains are, 0..1 */
+        float wave[256];                         /* the sound itself, the last 23 ms (every fourth sample, from a rising zero) */
     };
     void view(View &v) const { const juce::SpinLock::ScopedLockType l(viewLock); v = vw; }
     std::atomic<float> uiScale{0.0f};            /* 0: not set yet */
@@ -96,6 +98,8 @@ public:
 private:
     juce::SharedResourcePointer<GpPianoData> piano;   // (before the engine: it reads these frames)
     std::unique_ptr<gp::Engine> eng;
+    std::array<float, 4096> heard{};                  // the engine's last samples, for the panel
+    uint32_t heardAt = 0;
     ba::Resampler rs;
     std::array<juce::RangedAudioParameter *, gpx::NPARAM> params{};
     std::array<int, gpx::NPARAM> sent{};

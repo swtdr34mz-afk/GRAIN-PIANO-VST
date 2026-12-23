@@ -25,4 +25,5 @@
 - Tests and the panel's picture: `cmake -B build-tools -DGP_TOOLS=ON` (`tools/gp_ui_test.cpp`, `tools/gp_render.cpp`;
   `GP_ZOOM=1` also writes every section zoomed). Without X11 dev headers locally: CXXFLAGS="-DJUCE_USE_XRANDR=0
   -DJUCE_USE_XINERAMA=0 -DJUCE_USE_XCURSOR=0 -DJUCE_USE_XRENDER=0".
+- The panel is rendered (`tools/design`, Blender as a Python package; `res/gui`): see HANDOFF.md, "The new face".
 - Licence GPL-3.0 (the engine).

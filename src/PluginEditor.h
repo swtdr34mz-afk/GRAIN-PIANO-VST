@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 swtdr34mz */
-/* GRAIN PIANO's panel: the SWTD look (as D4WN), fifty years on: no knobs, light. On top the cloud behind
- * glass (the sample's outline, every grain a mote of light drifting up as it fades); under it the FM-1's pages as tabs,
- * each a few light columns, and the preset's two macros always at hand. Drawn at 1280 x 800, scaled to the window. */
+/* GRAIN PIANO's panel, one of the instruments (NACHTEULE, FLUEGELSCHLAG ...), fifty years on: a window into a grand at night, its
+ * strings of glass. A key played lights its string, the string swings, and its grains rise from it. Under it the strip with the
+ * sound's name, the pages, and glass tubes full of light instead of knobs. Rendered (tools/design), 1280 x 800, scaled to the window. */
 #pragma once
 #include "PluginProcessor.h"
 #include "SectionZoom.h"
@@ -50,7 +50,7 @@ public:
     void mouseEnter(const juce::MouseEvent &) override { hover = true; repaint(); }
     void mouseExit(const juce::MouseEvent &) override { hover = false; repaint(); }
     void step();                                 /* a frame: the motes */
-    juce::Rectangle<float> tube() const;
+    juce::Rectangle<float> sprite() const, tube() const;
     float tubeW;
     juce::uint32 variant;
     juce::String label, shownText;
@@ -65,7 +65,7 @@ private:
     int cellAt(float y) const;
 };
 
-/* a black cap in a gold ring; lit (from inside, warm) when its state is on */
+/* a key of dark glass, lit from inside when its state is on; or a page, a word in the display, the name */
 class CapButton : public juce::Component
 {
 public:
@@ -75,6 +75,10 @@ public:
     void paint(juce::Graphics &) override;
     void mouseDown(const juce::MouseEvent &) override;
     void mouseUp(const juce::MouseEvent &) override { down = false; repaint(); }
+    void mouseEnter(const juce::MouseEvent &) override { repaint(); }
+    void mouseExit(const juce::MouseEvent &) override { repaint(); }
+    enum Kind { KEY, TAB, FLAT, NAME };          /* a glass key; a page's name; a word in the display; the sound's name */
+    Kind kind = KEY;
     juce::String text;
     juce::uint32 variant;
     float shown = -1.0f;
@@ -82,23 +86,38 @@ private:
     bool down = false;
 };
 
-/* the cloud behind glass */
+struct TubeArt { int h = 0; juce::Image tube, gloss; };
+
+/* the window: 88 strings of glass in a dark grand. A key's sound lights its string (between the two pictures, "rest" and "lit"),
+ * the string swings, its grains rise from it as motes and drift off; across the pins runs the sound's own wave */
 class Cloud : public juce::Component
 {
 public:
-    explicit Cloud(GpProcessor &p) : proc(p) {}
+    explicit Cloud(GpProcessor &p) : proc(p) { setOpaque(true); }
     void paint(juce::Graphics &) override;
-    void step();                                 /* a frame: the grains' light, the motes drift and fade */
-    juce::String preset, macro1, macro2;
+    void step();                                 /* a frame */
+    void sweep() { sweepAt = -8.0f; }            /* a light runs over the strings: another sound */
 private:
     GpProcessor &proc;
-    GpProcessor::View v;
-    struct Mote { float x, y, vx, vy, life, size, heat; };
+    GpProcessor::View v{};
+    struct Mote { float x, y, vx, vy, life, fade, size, heat; };
     std::vector<Mote> motes;
-    juce::Image glow;                            /* the light the grains leave (fades each frame) */
+    struct Key { float light = 0, shown = 0, hit = 0, phase = 0; } key[88];
+    float sweepAt = -8.0f, wave[256]{}, top = 0.05f, loud = 0, t = 0;
+    void fit(float px);                          /* the pictures at this many pixels per unit */
+    void blend();                                /* the columns whose light has changed */
+    void dab(float x, float y, float rad, float a);
+    float made = 0.0f, want = 1.0f, seenWant = 0.0f;
+    std::vector<uint8_t> rest, lit;
+    std::vector<int> col;                        /* each column's share of "lit", 0..256 */
+    juce::Image out, frame;
+    void compose();                              /* out, with the light in the air and the motes: frame */
+    int litX0 = 0, litX1 = -1, litY0 = 0, litY1 = -1;   /* where there is light in the air */
+    static constexpr int GW = 600, GH = 172;     /* the light in the air: half the window's size */
     std::vector<float> acc;
-    int gw = 0, gh = 0;
-    juce::uint32 frame = 0, rng = 12345;
+    juce::Image glow;
+    bool glowing = false, quiet = false;
+    juce::uint32 rng = 12345, lastLoop = 0;
     float rnd() { rng = rng * 1664525u + 1013904223u; return (float)(rng >> 8) / 16777216.0f; }
 };
 
@@ -121,7 +140,12 @@ public:
     int page = 0;
     std::vector<CapButton *> buttons;
     Cloud cloud;
+    const TubeArt &tubeArt(float height);
 private:
+    std::vector<TubeArt> tubes;
+    juce::Image back, tag;
+    float want = 1.0f, made = 0.0f, seenWant = 0.0f;
+    CapButton *name = nullptr;
     void timerCallback() override;
     void build();
     Light *light(int param, juce::Rectangle<float> r, float tubeW, const juce::String &label);
@@ -150,7 +174,7 @@ private:
     GpProcessor &proc;
     juce::SharedResourcePointer<gp_ui::UiResources> resources;
     gp_ui::Panel panel;
-    szoom::Driver zoom{ *this, panel, (float)gp_ui::Panel::W, (float)gp_ui::Panel::H, juce::Colour(0xfff0b54a), juce::Colour(0xffe8dcc0) };
+    szoom::Driver zoom{ *this, panel, (float)gp_ui::Panel::W, (float)gp_ui::Panel::H, juce::Colour(0xff00d4ff), juce::Colour(0xffe9eef0) };
     bool ready = false;
     swtd::Tips tips { this, "grain-piano-vst", kTips };
     swtd::ValueEntry values { this, tips };
