@@ -50,7 +50,7 @@
   the light in the air, the motes and the sound's wave into one picture (through juce::Graphics that cost 14 ms a frame, now 2). Check: GP_BENCH=1,
   GP_FRAMES=n, GP_EDITOR=1 with gp_render. At the release: card picture, manual (all pictures, GRAND, the strip) and Discord thumbnail anew.
 
-- The room gives way (23.12.2026, branch room-yields, on hold until it is heard and approved): gparams `top` (the limiter's ceiling over VOLUME), E.yg = the reverb's gain,
+- The room gives way (23.12.2026, for 2.2, heard and approved): gparams `top` (the limiter's ceiling over VOLUME), E.yg = the reverb's gain,
   only the reverb steps back before the processor's limiter would take everything down. Measure: `GP_FULL=1 GP_SET=perform_infinite=100 gp_render x.wav 2 19`.
 
 ## Open
