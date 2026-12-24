@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 2.3
 - Windows: the open window needs less CPU while knobs move, by automation or MIDI. It looks the same as before. <!-- no-announce -->
 - While you drag the window's corner one picture is stretched, and drawn sharp again the moment you stop. <!-- no-announce -->
 
