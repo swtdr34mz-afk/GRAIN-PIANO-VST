@@ -9,6 +9,7 @@
 #include "Pictures.h"
 #include <cmath>
 #include <atomic>
+#include "../common/SwtdPicture.h"
 
 using namespace gp_ui;
 using juce::Colour;
@@ -667,7 +668,7 @@ Panel::Panel(GpProcessor &p) : proc(p), cloud(p)
 {
     setSize(W, H);
     build();
-    tag = juce::ImageCache::getFromMemory(BinaryData::swtdr34mztag_png, BinaryData::swtdr34mztag_pngSize);
+    tag = swtd::soft(juce::ImageCache::getFromMemory(BinaryData::swtdr34mztag_png, BinaryData::swtdr34mztag_pngSize));
     startTimerHz(40);
 }
 Panel::~Panel() { stopTimer(); }
