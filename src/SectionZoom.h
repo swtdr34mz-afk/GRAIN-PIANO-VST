@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
+#include "../common/SwtdPicture.h"
 
 namespace szoom
 {
@@ -69,10 +70,13 @@ struct Sharp
         return juce::jmax(density / rel, juce::jmin(density, cap));
     }
     /* whether the whole picture is to be made again (made at made, now wanted at want) */
-    bool remake(const juce::Image &picture, float made, float want) const
+    bool remake(const juce::Image &picture, float made, float want)
     {
-        return picture.isNull() || (!moving && std::fabs(want - made) > 0.01f);
+        if (picture.isNull() || (!moving && std::fabs(want - made) > 0.01f))
+            return settle.due(picture.isNull(), made, want, changed);   /* (while the window is resized only stretched) */
+        return false;
     }
+    swtd::Settle settle;
     /* the shown section, sharp: paintPart(g, density) paints the panel's picture (g already moved and scaled) */
     void draw(juce::Graphics &g, float density, float fullDensity, const std::function<void(juce::Graphics &, float)> &paintPart)
     {
@@ -81,7 +85,7 @@ struct Sharp
         if (!cache.isValid() || std::fabs(density - cacheDensity) > 0.02f) {
             cacheDensity = density;
             const float zd = juce::jmin(density, 8.0f);
-            cache = juce::Image(juce::Image::RGB, juce::jmax(1, (int)std::ceil(r.getWidth() * zd)), juce::jmax(1, (int)std::ceil(r.getHeight() * zd)), true);
+            cache = swtd::picture(juce::Image::RGB, juce::jmax(1, (int)std::ceil(r.getWidth() * zd)), juce::jmax(1, (int)std::ceil(r.getHeight() * zd)), true);
             juce::Graphics zg(cache);
             zg.addTransform(juce::AffineTransform::translation(-r.getX(), -r.getY()).scaled(zd));
             paintPart(zg, zd);

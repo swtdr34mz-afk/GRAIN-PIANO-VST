@@ -6,6 +6,7 @@
 #include <thread>
 #include <atomic>
 #include "BinaryData.h"
+#include "../common/SwtdPicture.h"
 
 namespace pics {
 struct Rgb { int w = 0, h = 0; std::vector<uint8_t> p; };
@@ -13,7 +14,7 @@ inline juce::MemoryBlock data(const juce::String &name)
 {
     int n = 0; const char *d = BinaryData::getNamedResource(name.toRawUTF8(), n); jassert(d != nullptr); return juce::MemoryBlock(d, (size_t)n);
 }
-inline juce::Image load(const juce::String &name) { const auto m = data(name); return juce::ImageFileFormat::loadFrom(m.getData(), m.getSize()); }
+inline juce::Image load(const juce::String &name) { const auto m = data(name); return swtd::soft(juce::ImageFileFormat::loadFrom(m.getData(), m.getSize())); }
 /* one axis: for every new pixel the old ones it covers and their shares */
 struct Axis { std::vector<int> from, n; std::vector<float> w; int most = 0;
     Axis(int a, int b)

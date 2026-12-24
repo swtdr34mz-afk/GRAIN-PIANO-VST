@@ -8,6 +8,7 @@
 #include "SectionZoom.h"
 #include "SwtdHelp.h"
 #include "TipsText.h"
+#include "../common/SwtdPicture.h"
 
 namespace gp_ui {
 
@@ -179,5 +180,6 @@ private:
     swtd::Tips tips { this, "grain-piano-vst", kTips };
     swtd::ValueEntry values { this, tips };
     swtd::HelpButton help { "grain-piano-vst" };
+    swtd::SoftWindow softWindow{*this};          /* Windows: drawn in software (SwtdPicture.h) */
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GpEditor)
 };
