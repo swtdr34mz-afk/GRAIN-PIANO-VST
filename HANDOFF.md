@@ -54,5 +54,5 @@
   only the reverb steps back before the processor's limiter would take everything down. Measure: `GP_FULL=1 GP_SET=perform_infinite=100 gp_render x.wav 2 19`.
 
 ## Open
-- Tom may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
+- swtdr34mz may record his own piano later: a second instrument (UPRIGHT next to GRAND) through the same PNO2 format.
 - The LOOP's knob recording (the FM-1 records knob moves) is left out: the DAW's automation does that.
