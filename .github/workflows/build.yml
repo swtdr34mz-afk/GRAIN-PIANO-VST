@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: write
+  actions: read       # (the quick build takes over what an earlier one compiled)
 
 env:
   LINUX_DEPS: >-
@@ -69,7 +70,9 @@ jobs:
         with:
           submodules: true
       - name: dependencies
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq $LINUX_DEPS xvfb
+        uses: swtdr34mz-afk/swtd-common/.github/actions/apt@stable
+        with:
+          packages: ${{ env.LINUX_DEPS }} xvfb
       - name: build and run
         run: |
           cmake -B build-tools -G Ninja -DCMAKE_BUILD_TYPE=Release -DGP_TOOLS=ON -DGP_FORMATS=VST3
@@ -99,15 +102,25 @@ jobs:
 
       - name: dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq $LINUX_DEPS
+        uses: swtdr34mz-afk/swtd-common/.github/actions/apt@stable
+        with:
+          packages: ${{ env.LINUX_DEPS }}
+
+      - name: quick build (pull requests; a release is built as always)
+        if: github.event_name == 'pull_request'
+        uses: swtdr34mz-afk/swtd-common/.github/actions/quick@stable
 
       - name: configure
         shell: bash
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release $QUICK
 
       - name: build
         shell: bash
         run: cmake --build build --config Release --parallel 4
+
+      - name: keep what was compiled
+        if: github.event_name == 'pull_request'
+        uses: swtdr34mz-afk/swtd-common/.github/actions/quick-keep@stable
 
       - name: no runtime DLLs (Windows)
         # the plugin must not need MSVCP140/VCRUNTIME140: hosts that load an older copy (Ableton Live, Win10) fail to scan it
