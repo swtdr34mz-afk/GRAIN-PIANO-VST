@@ -53,6 +53,8 @@ typedef struct {                        /* every value 0..1, but ltarget (LFO_*)
     uint8_t live;
     /* (plugin) how loud the engine may get before the processor's limiter takes everything down: the room gives way first */
     float top;
+    /* (plugin) VOICE LIMIT: never more notes than this at once (0: all of them, G_NV) */
+    uint8_t vmax;
 } gparams_t;
 
 void g_init(void);

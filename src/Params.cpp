@@ -9,12 +9,12 @@ static const char *const X_NAME[NPARAM - NK] = {"Scale", "Root", "Keys", "Split"
                                                 "Loop Length", "Quantize", "Click", "Tempo", "Memory Freeze", "Volume",
                                                 "Melt", "Flow", "Infinite", "Glow",
                                                 "Tuning", "Body", "Strings", "Hammer", "Resonance", "Character",
-                                                "Low Split", "Low Split Point", "Low Split Level", "Grand"};
+                                                "Low Split", "Low Split Point", "Low Split Level", "Grand", "Voice Limit"};
 static const char *const X_ID[NPARAM - NK] = {"scale", "root", "keys", "split", "split_point", "left_scale",
                                               "loop_length", "quantize", "click", "tempo", "memory_freeze", "volume",
                                               "perform_melt", "perform_flow", "perform_infinite", "perform_glow",
                                               "tuning", "body", "strings", "hammer", "resonance", "character",
-                                              "low_split", "low_split_point", "low_split_level", "grand"};
+                                              "low_split", "low_split_point", "low_split_level", "grand", "voice_limit"};
 
 int listCount(int p)
 {
@@ -35,11 +35,12 @@ int listCount(int p)
     }
 }
 
-int minOf(int p) { return p == X_TEMPO ? 60 : p == X_SPOINT || p == X_LPOINT ? 24 : 0; }
+int minOf(int p) { return p == X_VLIMIT ? 1 : p == X_TEMPO ? 60 : p == X_SPOINT || p == X_LPOINT ? 24 : 0; }
 int maxOf(int p)
 {
     if (isList(p)) return listCount(p) - 1;
     if (p == X_TEMPO) return 200;
+    if (p == X_VLIMIT) return G_NV;
     if (p == X_SPOINT || p == X_LPOINT) return 96;
     return 100;
 }
@@ -57,6 +58,7 @@ int defaultOf(int p)
     case X_LLEV: return 50;
     case X_GRAND: return 1;        /* LIVE (projects from before 2.1: RECORDED, see setStateInformation) */
     case X_VOLUME: return 80;
+    case X_VLIMIT: return G_NV;    /* off */
     case X_BODY: return 50;        /* as recorded */
     case X_RESON: return 30;
     case X_CHAR: return 20;
@@ -113,6 +115,7 @@ juce::String valueText(int p, int v, int preset)
     case X_TEMPO: return juce::String(v) + " BPM";
     case X_MEMORY: return v ? "ON" : "OFF";
     case X_GRAND: return v ? "LIVE" : "RECORDED";
+    case X_VLIMIT: return v >= G_NV ? juce::String("OFF") : juce::String(v);
     case X_BODY: return (v < 40 ? "UPRIGHT " : v <= 60 ? "GRAND " : "CONCERT ") + juce::String(v);
     case X_STRINGS: return (v <= 15 ? "STEEL " : v <= 65 ? "BRONZE " : "GLASS ") + juce::String(v);
     case X_HAMMER: return (v <= 25 ? "FELT " : v <= 70 ? "WOOD " : "METAL ") + juce::String(v);

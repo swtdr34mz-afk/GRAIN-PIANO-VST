@@ -71,4 +71,5 @@ static const swtd::TipText kTips[] = {
     { "CLEAR", u8"Empties the LOOP." },
     { "PRESETS", u8"The presets: the eight sounds, your own, save, open the folder, import." },
     { "SAVE", u8"Saves the sound as your own preset." },
+    { "VOICE LIMIT", u8"Never more voices than this at once: less CPU. Kept with your project, not with the sound." },
 };

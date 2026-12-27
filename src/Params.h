@@ -14,6 +14,7 @@ enum {
     X_TUNE, X_BODY, X_STRINGS, X_HAMMER, X_RESON, X_CHAR,   /* INSTRUMENT */
     X_LOW, X_LPOINT, X_LLEV,         /* LOW SPLIT: the bass under its point, its level (50: as it is) */
     X_GRAND,                         /* the piano: 0 RECORDED, 1 LIVE (calculated) */
+    X_VLIMIT,                        /* VOICE LIMIT: the notes at once (G_NV: off); the project's, not a sound's */
     NPARAM
 };
 

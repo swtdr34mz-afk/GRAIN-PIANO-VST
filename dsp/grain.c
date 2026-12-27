@@ -865,9 +865,17 @@ static float voice_loud(const voice_t *v)
 }
 /* 0 at C1 and below .. 1 from C3 on: how much of the ringing on, the grains, a note gets (the bass stays clear) */
 static float low_part(float m) { return fm_clampf((m - 36.0f) * (1.0f / 24.0f), 0.0f, 1.0f); }
+/* VOICE LIMIT: the voices there are (LOW SPLIT: its bass note and one more, at least) */
+static int voices_max(void)
+{
+    int n = E.p.vmax ? E.p.vmax : G_NV, least = E.p.low ? 2 : 1;
+    return n < least ? least : n > G_NV ? G_NV : n;
+}
+
 static void note_on(int note, float m, float vel)
 {
     int i, best = -1, low = -1;
+    const int N = voices_max();
     float bl = 1e9f;
     uint8_t bass = E.p.low && (note & 0x7FFF) < (int)E.p.lowpt ? E.p.low : (uint8_t)LOW_OFF;
     if (!smp_n) return;
@@ -882,13 +890,13 @@ static void note_on(int note, float m, float vel)
         if (E.v[i].on && E.v[i].kill == 1 && E.v[i].pnote == note) { E.v[i].plow = bass; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
         if (E.v[i].on && !E.v[i].kill && E.v[i].note == note) { E.v[i].kill = I.lift > 0.5f ? 3 : 2; E.v[i].held = 0; }
     }
-    for (i = 0; i < G_NV; i++)
+    for (i = 0; i < N; i++)
         if (!E.v[i].on) { E.v[i].aenv = 0.0f; E.v[i].ng = 0; voice_strike(&E.v[i], note, m, vel); E.v[i].low = bass; return; }
-    for (i = 0; i < G_NV; i++)          /* none free: one already fading takes it */
+    for (i = 0; i < N; i++)          /* none free: one already fading takes it */
         if (E.v[i].kill >= 2) { E.v[i].kill = 1; E.v[i].plow = bass; E.v[i].pnote = (uint16_t)note; E.v[i].pm = m; E.v[i].pvel = vel; E.v[i].pheld = 1; return; }
     /* none free: the quietest gives way (a key still down counts double), never the bass under it all */
-    for (i = 0; i < G_NV; i++) if (!E.v[i].kill && (low < 0 || E.v[i].m < E.v[low].m)) low = i;
-    for (i = 0; i < G_NV; i++) {
+    for (i = 0; i < N; i++) if (!E.v[i].kill && (low < 0 || E.v[i].m < E.v[low].m)) low = i;
+    for (i = 0; i < N; i++) {
         float a;
         if (E.v[i].kill || i == low) continue;
         a = voice_loud(&E.v[i]) * (E.v[i].held ? 2.0f : 1.0f);
@@ -897,7 +905,7 @@ static void note_on(int note, float m, float vel)
     if (best < 0) {                     /* (every voice already waits for a note: the oldest of them plays this one) */
         uint32_t oldest = 0xFFFFFFFFu;
         best = 0;
-        for (i = 0; i < G_NV; i++) if (E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
+        for (i = 0; i < N; i++) if (E.v[i].age < oldest) { oldest = E.v[i].age; best = i; }
     }
     voice_take(&E.v[best], note, m, vel);
     E.v[best].plow = bass;
@@ -1650,9 +1658,11 @@ void g_render(float *lr, uint32_t n, float gain)
                 v->hk *= hk_c; v->hkn *= hkn_c; v->menv *= men_c; v->genv2 *= gl_c;
             }
         }
+        const int vn = voices_max();
         for (i = 0; i < G_NV; i++) {
             voice_t *v = &E.v[i];
             if (!v->on) continue;
+            if (i >= vn && v->kill < 2) { v->kill = 2; v->held = 0; }   /* (over the VOICE LIMIT now: out in 10 ms) */
             voice_tick(v);
             v->aenv = fm_minf(1.0f, v->aenv + atk_step);
             if (!v->held) {

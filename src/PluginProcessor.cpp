@@ -154,7 +154,7 @@ void GpProcessor::applyParams(bool force)
         if (v == sent[(size_t)p]) continue;
         if (p == X_MEMORY && sent[(size_t)p] != -1000) eng->g_memory(v);
         sent[(size_t)p] = v;
-        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_GRAND)) knobs = true;
+        if (p < gp::NK || p == X_TEMPO || p == X_SCALE || p == X_ROOT || (p >= X_W1 && p <= X_VLIMIT)) knobs = true;
         if (p == X_LEN || p == X_QUANT || p == X_CLICK) loop = true;
     }
     if (program.load() != sentProgram) { sentProgram = program.load(); knobs = true; }   /* (another preset's macros) */
@@ -175,6 +175,7 @@ void GpProcessor::applyParams(bool force)
         gpar.reson = (float)sent[X_RESON] * 0.01f; gpar.chr = (float)sent[X_CHAR] * 0.01f;
         gpar.low = (uint8_t)sent[X_LOW]; gpar.lowpt = (uint8_t)sent[X_LPOINT];
         gpar.live = (uint8_t)sent[X_GRAND];
+        gpar.vmax = (uint8_t)(sent[X_VLIMIT] >= G_NV ? 0 : sent[X_VLIMIT]);
         gpar.top = CEIL / juce::jmax(0.05f, (float)sent[X_VOLUME] / 80.0f);
         gpar.lowg = juce::Decibels::decibelsToGain((float)(sent[X_LLEV] - 50) * 0.24f);
         eng->g_params(&gpar);
