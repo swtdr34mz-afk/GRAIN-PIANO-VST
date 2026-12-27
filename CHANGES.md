@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 2.4
 - VOICE LIMIT, from 1 to all 64 voices, for a computer that is short of power: page KEYS. Off as it comes, kept with your project and not with the sound. <!-- no-announce -->
 
 ## 2.3
