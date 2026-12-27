@@ -711,6 +711,35 @@ int main()
         for (auto &v : e->E.v) if (v.on && !v.kill) loud = std::max(loud, e->voice_loud(&v));
         CHECK(most == 64 && sounds(*e, 28) && lost < 0.25f * loud, "64 voices under the pedal (" + juce::String(most) + "), the bass stays, the loudest note lost "
               + juce::String(lost / loud, 3) + " of the loudest");
+        for (int cap : {1, 4, 9}) {     /* VOICE LIMIT: turned down under the pedal, then never more than that (LOW SPLIT: its bass and one more) */
+            for (int low = 0; low < 2; ++low) {
+                auto x = eng();
+                int k[gp::NK] = {};
+                for (int i = 0; i < gp::NK; ++i) k[i] = gp::PRESET_K[0][i];
+                auto p = gp::makeParams(k, 0, 90.0f);
+                p.body = 0.5f; p.mix = 0.5f; p.pedal = 0.0f;
+                p.low = low ? LOW_BASS : LOW_OFF; p.lowpt = 48;
+                x->g_params(&p);
+                x->g_pedal(1);
+                auto count = [&] { int n = 0; for (auto &v : x->E.v) n += v.on != 0; return n; };
+                for (int i = 0; i < 40; ++i) { x->g_note_on(36 + i, (float)(36 + i), 0.6f); for (int b = 0; b < 8; ++b) x->g_render(buf, 64, 1.0f); }
+                const int before = count();
+                p.vmax = (uint8_t)cap;
+                x->g_params(&p);
+                for (int b = 0; b < 60; ++b) x->g_render(buf, 64, 1.0f);
+                const int after = count(), least = low ? 2 : 1;
+                int top = 0;
+                double en = 0.0;
+                for (int i = 0; i < 60; ++i) {
+                    const int n = 40 + (i * 7) % 48;
+                    x->g_note_on(n, (float)n, 0.6f);
+                    for (int b = 0; b < 30; ++b) { x->g_render(buf, 64, 1.0f); for (float s : buf) en += (double)s * s; }
+                    top = std::max(top, count());
+                }
+                CHECK(before > 20 && after <= std::max(cap, least) && top <= std::max(cap, least) && en > 0.5,
+                      "VOICE LIMIT " + juce::String(cap) + (low ? ", LOW SPLIT" : "") + ": " + juce::String(before) + " voices, then " + juce::String(after) + ", at most " + juce::String(top) + ", still heard");
+            }
+        }
         auto ring = [&](float pos, bool late) {     /* a note let go: what is left half a second later */
             auto x = eng();
             x->g_note_on(48, 48.0f, 0.8f);

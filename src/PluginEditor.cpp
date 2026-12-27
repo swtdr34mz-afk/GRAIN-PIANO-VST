@@ -713,7 +713,7 @@ const std::vector<PageDef> &pages()
         { "TEXTURE", { { K_TEX, "TEXTURE" }, { K_TLEV, "LEVEL" }, { K_TCHAR, "CHAR" }, { K_TREACT, "REACT" }, { K_PRESS, "PRESSURE" }, { K_PAMT, "AMOUNT" } } },
         { "PULSE", { { K_PULSE, "PULSE" }, { K_SWING, "SWING" }, { K_PUMP, "PUMP" }, { K_MLEV, "MEMORY" }, { K_MSCAN, "WANDER" } } },
         { "LOOP", { { gpx::X_LEN, "LENGTH" }, { gpx::X_QUANT, "QUANTIZE" }, { gpx::X_CLICK, "CLICK" }, { gpx::X_TEMPO, "TEMPO" } } },
-        { "KEYS", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" } } },
+        { "KEYS", { { gpx::X_SCALE, "SCALE" }, { gpx::X_ROOT, "ROOT" }, { gpx::X_KEYS, "KEYS" }, { gpx::X_VLIMIT, "VOICE LIMIT" } } },
         { "SPLIT", { { gpx::X_LOW, "LOW SPLIT" }, { gpx::X_LPOINT, "LOW POINT" }, { gpx::X_LLEV, "LOW LEVEL" }, { gpx::X_SOCT, "OCTAVE" }, { gpx::X_SPOINT, "POINT" }, { gpx::X_SLSC, "LEFT SCALE" } } },
     };
     return P;
