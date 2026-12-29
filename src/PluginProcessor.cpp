@@ -301,9 +301,9 @@ void GpProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffe
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on) eng->g_press(n, (float)msg.getChannelPressureValue() / 127.0f);
         } else if (msg.isSustainPedalOn()) { sustain = true; eng->g_pedal_pos((float)msg.getControllerValue() / 127.0f); }
-        else if (msg.isSustainPedalOff()) {      /* (a pedal that sends its way: half down, the dampers just touch) */
+        else if (msg.isSustainPedalOff() || msg.isResetAllControllers()) {      /* (a pedal that sends its way: half down, the dampers just touch) */
             sustain = false;
-            eng->g_pedal_pos((float)msg.getControllerValue() / 127.0f);
+            eng->g_pedal_pos(msg.isSustainPedalOff() ? (float)msg.getControllerValue() / 127.0f : 0.0f);
             for (int n = 0; n < 128; ++n)
                 if (held[(size_t)n].on && held[(size_t)n].sustained) { held[(size_t)n] = Held{}; eng->g_note_off(n); }
         } else if (msg.isAllSoundOff()) panicReq.store(true);   /* (CC 120: the DAW's own panic) */
