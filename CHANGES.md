@@ -1,6 +1,7 @@
 # Changes
 
 ## Unreleased
+- The LIVE piano is in tune with itself: some keys, most of all F3 to G3 and around B4, had a foreign tone close beside their own and sounded as if one string was off (MIDI notes 53 to 55, 62, 71 and 72)
 
 ## 2.5
 - Fix: when a DAW resets all controllers (CC 121) the sustain pedal is up again, no note stays held. <!-- no-announce -->

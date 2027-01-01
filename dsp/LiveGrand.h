@@ -13,6 +13,7 @@ using namespace core;
 #include "grand/Grand.h"
 #include "grand/Scale.h"
 #include "grand/Level.h"
+#include "grand/Tuner.h"
 constexpr double FS = 44100;
 constexpr int NKEY = 30, MAXM = 344, MAXS = 320, MAXP = 192, CH = 32, LO = 21, NK = 88, LAST = 89, OP = 12;
 
@@ -39,6 +40,7 @@ struct Table {
             const double base = hz(g.midi) / g.tune, dd = curveLog(scale::DAMPER, g.midi) * (g.midi < 40 ? 1.25 : 1), xd = curve(scale::STRIKE, g.midi) * 1.12;
             struct M { double f, l; cplx L, R; float d, side; int p; };
             std::vector<M> ms;
+            Tuner tuner; tuner.listen(g, base, 1, g.midi);
             for (int p = 0; p < q.np; ++p) {
                 const auto &P = grand::PART[g.part + p];
                 const double f = base * P.ratio, dn = std::sin(P.n * PI * xd);
@@ -47,8 +49,8 @@ struct Table {
                 q.pn[p] = P.n; q.pf[p] = (float)(hz(g.midi) * P.n);
                 for (int i = 0; i < P.count && f < FS * .42; ++i) {
                     const auto &m = grand::MODE[P.first + i];
-                    const double l = std::max((double)m.loss, g.midi > 72 ? .12 * curveLog(scale::EARLY, g.midi) / DB : 0.);
-                    ms.push_back({ f + m.shift, l, cplx(m.lr, m.li), cplx(m.rr, m.ri), (float)(dd * (.3 + 1.1 * dn * dn) * (1 + f / 5000)), i == 1 ? 1.f : i == 2 ? -.6f : 0.f, p });
+                    const double l = std::max(tuner.loss(P.n, f + m.shift, m.loss), g.midi > 72 ? .12 * curveLog(scale::EARLY, g.midi) / DB : 0.);
+                    ms.push_back({ tuner.pitch(f + m.shift, m.loss), l, cplx(m.lr, m.li), cplx(m.rr, m.ri), (float)(dd * (.3 + 1.1 * dn * dn) * (1 + f / 5000)), i == 1 ? 1.f : i == 2 ? -.6f : 0.f, p });
                 }
             }
             std::stable_sort(ms.begin(), ms.end(), [](const M &x, const M &y) { return x.l < y.l; });
